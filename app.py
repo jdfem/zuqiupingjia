@@ -664,6 +664,11 @@ with st.sidebar:
                         st.session_state.player_name_input = record["player_name"]
                         st.session_state.edge_color_pick = record.get("edge_color", "#000000")
                         st.session_state.fill_color_pick = record.get("fill_color", "#87CEEB")
+
+                        # ⬇️ 新增：把该球员的分值串回填到"快速批量填充分值"输入框
+                        st.session_state.bulk_score_input = ", ".join(
+                            f"{float(sc):g}" for sc in record["score_list"]
+                        )
                         
                         st.rerun()
                 with col_del:
