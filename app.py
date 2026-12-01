@@ -13,6 +13,7 @@ import re
 # 1. 核心逻辑：评级函数
 # ==========================================
 def score_to_rank(score):
+    """维度评级：H 到 X（保持不变）"""
     score = float(score)
     if score >= 11: return "X"
     elif score >= 10.5: return "S+"
@@ -36,6 +37,17 @@ def score_to_rank(score):
     elif score >= 1.5: return "F"
     elif score >= 1.0: return "G"
     else: return "H"
+
+def total_score_to_rank(total_score):
+    """综合评级：基于最终总分（含基础分+长板奖励分+豁免分）"""
+    total_score = float(total_score)
+    if total_score >= 570: return "球王级"
+    elif total_score >= 520: return "殿堂级"
+    elif total_score >= 460: return "历史级"
+    elif total_score >= 400: return "洲际级"
+    elif total_score >= 340: return "世界级"
+    elif total_score >= 280: return "国脚级"
+    else: return "职业"
 
 # ==========================================
 # 2. Supabase 初始化与邮箱登录
@@ -291,7 +303,7 @@ if "weight_editor_version" not in st.session_state:
     st.session_state.weight_editor_version = 0
 if "selected_pos_name" not in st.session_state:
     st.session_state.selected_pos_name = None
-if "view_record_id" not in st.session_state:          # ← 新增：用于按 id 比较历史记录
+if "view_record_id" not in st.session_state:
     st.session_state.view_record_id = None
 
 # ==========================================
@@ -347,7 +359,7 @@ if "db_loaded" not in st.session_state:
 # ==========================================
 # 6. 绘图与渲染
 # ==========================================
-def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_score_sum, weighted_max_sum, weighted_avg_score, fill_color="#87CEEB", edge_color="#000000", animate=False):
+def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_score_sum, weighted_max_sum, weighted_avg_score, fill_color="#87CEEB", edge_color="#000000"):
     
     n = len(abilities)
     angles = np.linspace(0, 360, n, endpoint=False).tolist()
@@ -401,7 +413,7 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
         hovertemplate="%{text}<extra></extra>", name=player_name
     ))
 
-    # ── 优化：49 条径向线合并为 1 个 trace（点数保持 360，视觉完全一致） ──
+    # 49 条径向线合并为 1 个 trace（点数保持 360，视觉完全一致）
     radial_r, radial_theta = [], []
     for a in angles:
         radial_r += [0, 10, None]
@@ -411,7 +423,7 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
         line=dict(color='rgba(255, 255, 255, 0.45)', width=0.8), hoverinfo='none', showlegend=False
     ))
 
-    # ── 优化：4 个内部圆圈合并为 1 个 trace（点数保持 360，视觉完全一致） ──
+    # 4 个内部圆圈合并为 1 个 trace（点数保持 360，视觉完全一致）
     ring_r, ring_theta = [], []
     for r_circle in [2, 4, 6, 8]:
         ring_r += [r_circle] * 360 + [None]
@@ -429,10 +441,11 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
 
     dynamic_font_size = 13
 
+    # 标题里的"综合评级"改为基于最终总分
     title_text = (
         f"<b>{player_name}</b><br>"
         f"总分: {weighted_score_sum:.1f}<br>"
-        f"综合评级: {score_to_rank(weighted_avg_score)}"
+        f"综合评级: {total_score_to_rank(weighted_score_sum)}"
     )
 
     fig.update_layout(
@@ -460,56 +473,14 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
         height=1100, paper_bgcolor="white"
     )
 
-    # ====== 动画：从中心扩散到目标位置 ======
-    if animate:
-        n_frames = 36
-        frames = []
-        for i in range(n_frames + 1):
-            t = i / n_frames
-            # ease-out：先快后慢，扩散到位置时减速
-            factor = 1 - (1 - t) ** 2
-            cur_r = [v * factor for v in r_values]
-            # ── 优化：帧内只传 r；theta/text 由主 trace（索引 5）继承 ──
-            frames.append(go.Frame(
-                data=[go.Scatterpolar(r=cur_r)],
-                traces=[5],
-                name=str(i)
-            ))
-        fig.frames = frames
-
-        fig.update_layout(
-            updatemenus=[dict(
-                type="buttons",
-                showactive=False,
-                direction="left",
-                x=1.0, xanchor="right",
-                y=0.02, yanchor="bottom",
-                pad={"r": 6, "t": 6},
-                bgcolor="rgba(255,255,255,0.85)",   # 可选：半透明白底
-                bordercolor="rgba(0,0,0,0.15)",
-                borderwidth=1,
-                font=dict(size=12, color="#666666"),
-                buttons=[dict(
-                    label="▶ 播放",
-                    method="animate",
-                    args=[None, dict(
-                        frame=dict(duration=16, redraw=True),
-                        transition=dict(duration=0),
-                        fromcurrent=False,
-                        mode="immediate"
-                    )]
-                )]
-            )]
-        )
-
     return fig
 
 
-# ── 优化：缓存图 JSON，参数转 tuple 以确保可哈希；输出与原来逐字节一致 ──
+# 缓存图 JSON，参数转 tuple 以确保可哈希；输出与原来逐字节一致
 @st.cache_data(show_spinner=False, max_entries=8)
 def _cached_radar_json(player_name, abilities_tuple, rank_tuple, score_tuple,
                        weighted_score_sum, weighted_max_sum, weighted_avg_score,
-                       fill_color, edge_color, animate):
+                       fill_color, edge_color):
     fig = player_radar_plotly(
         player_name,
         list(abilities_tuple),
@@ -519,14 +490,12 @@ def _cached_radar_json(player_name, abilities_tuple, rank_tuple, score_tuple,
         weighted_max_sum,
         weighted_avg_score,
         fill_color,
-        edge_color,
-        animate
+        edge_color
     )
     return fig.to_plotly_json()
 
 
-def render_result(data, animate=False):
-    # ── 优化：走缓存构造图 JSON，再交给 plotly_chart 渲染 ──
+def render_result(data):
     fig_json = _cached_radar_json(
         data["player_name"],
         tuple(data["abilities"]),
@@ -536,8 +505,7 @@ def render_result(data, animate=False):
         float(data["weighted_max_sum"]),
         float(data["weighted_avg_score"]),
         str(data["fill_color"]),
-        str(data["edge_color"]),
-        bool(animate)
+        str(data["edge_color"])
     )
     
     chart_config = {
@@ -548,14 +516,14 @@ def render_result(data, animate=False):
     
     st.plotly_chart(fig_json, use_container_width=True, config=chart_config)
     
-    # 这里的展示保留原始的总分上限展示，因为用户说“总分上限原先就有标在一个地方，那里不用删”
+    # 综合评级改为基于最终总分（total_score_to_rank），其余展示项不变
     st.markdown(f"""
     <div style='text-align: center; font-size: 18px; margin-top: -20px; margin-bottom: 20px;'>
         <span style='color: #666;'>总分：</span><b>{data['weighted_score_sum']:.1f}</b> <span style='color: #999;'>/ {data['weighted_max_sum']:.1f}</span>
         &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
         <span style='color: #666;'>加权平均分：</span><b>{data['weighted_avg_score']:.2f}</b> <span style='color: #999;'>/ 11.0</span>
         &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
-        <span style='color: #666;'>综合评级：</span><b style='font-size: 20px;'>{score_to_rank(data['weighted_avg_score'])}</b>
+        <span style='color: #666;'>综合评级：</span><b style='font-size: 20px;'>{total_score_to_rank(data['weighted_score_sum'])}</b>
     </div>
     """, unsafe_allow_html=True)
     
@@ -580,6 +548,7 @@ with st.expander("📖 点击查看：看板使用总说明", expanded=False):
     4. **位置权重预设**：左侧边栏新增了一键载入不同位置权重预设的功能，可大幅节省您的调参时间。
     5. **云端记录**：数据已接入云端数据库并开启**账号隔离**。注册登录后，历史记录将永久保存且不同账号互相独立。
     6. **维度排版**：雷达图外围维度严格按照“传球-触球-球商-射门-争顶-进攻-防守-身体-特质”的顺序从正上方顺时针排布。
+    7. **综合评级说明**：最终的综合评级基于**最终总分**（基础分 + 长板奖励分 + 豁免分），与单个维度的 H–X 评级是两套独立体系。
     """)
 
 with st.sidebar:
@@ -648,30 +617,46 @@ with st.sidebar:
 
     with st.expander("4. 评级说明对照表", expanded=False):
         st.markdown("""
-        | 分值 | 评级 | 释义 |
-        |---|---|---|
-        | 11.0 | **X** | 历史极境  |
-        | 10.5 | **S+** | 超殿堂  |
-        | 10.0 | **S** | 殿堂级  |
-        | 9.5 | **S-** | 历史级 |
-        | 9.0 | **A+** | 超世界级 |
-        | 8.5 | **A** | 世界级 |
-        | 8.0 | **A-** | 次世界级 |
-        | 7.5 | **B+** | 超洲际级 |
-        | 7.0 | **B** | 洲际级 |
-        | 6.5 | **B-** | 次洲际 |
-        | 6.0 | **C+** | 超国家级 |
-        | 5.5 | **C** | 国家级 |
-        | 5.0 | **C-** | 次国家级 |
-        | 4.5 | **D+** | 超平均 |
-        | 4.0 | **D** | 平均 |
-        | 3.5 | **D-** | 弱于平均 |
-        | 3.0 | **E+** | 尚可 |
-        | 2.5 | **E** | 稍弱 |
-        | 2.0 | **E-** | 弱 |
-        | 1.5 | **F** | 差 |
-        | 1.0 | **G** | 很差 |
-        | < 1.0 | **H** | 极差 |
+**维度评级（雷达图内，H–X）**
+
+| 分值 | 评级 | 释义 |
+|---|---|---|
+| 11.0 | **X** | 历史极境  |
+| 10.5 | **S+** | 超殿堂  |
+| 10.0 | **S** | 殿堂级  |
+| 9.5 | **S-** | 历史级 |
+| 9.0 | **A+** | 超世界级 |
+| 8.5 | **A** | 世界级 |
+| 8.0 | **A-** | 次世界级 |
+| 7.5 | **B+** | 超洲际级 |
+| 7.0 | **B** | 洲际级 |
+| 6.5 | **B-** | 次洲际 |
+| 6.0 | **C+** | 超国家级 |
+| 5.5 | **C** | 国家级 |
+| 5.0 | **C-** | 次国家级 |
+| 4.5 | **D+** | 超平均 |
+| 4.0 | **D** | 平均 |
+| 3.5 | **D-** | 弱于平均 |
+| 3.0 | **E+** | 尚可 |
+| 2.5 | **E** | 稍弱 |
+| 2.0 | **E-** | 弱 |
+| 1.5 | **F** | 差 |
+| 1.0 | **G** | 很差 |
+| < 1.0 | **H** | 极差 |
+
+---
+
+**综合评级（基于最终总分，含长板奖励与豁免分）**
+
+| 总分区间 | 综合评级 |
+|---|---|
+| **≥ 570** | **球王级** |
+| **520 – 569.9** | **殿堂级** |
+| **460 – 519.9** | **历史级** |
+| **400 – 459.9** | **洲际级** |
+| **340 – 399.9** | **世界级** |
+| **280 – 339.9** | **国脚级** |
+| **< 280** | **职业** |
         """)
 
     with st.expander("5. 维度详细说明", expanded=False):
@@ -696,7 +681,7 @@ with st.sidebar:
                 with col_load:
                     if st.button(f"👤 {record['player_name']}", key=f"load_{idx}", use_container_width=True):
                         st.session_state.view_record = record
-                        st.session_state.view_record_id = record["id"]   # ← 记录 id，供删除时按 id 比较
+                        st.session_state.view_record_id = record["id"]
                         st.session_state.has_generated = True
                         
                         for dim, sc in zip(record["abilities"], record["score_list"]):
@@ -705,7 +690,6 @@ with st.sidebar:
                         st.session_state.edge_color_pick = record.get("edge_color", "#000000")
                         st.session_state.fill_color_pick = record.get("fill_color", "#87CEEB")
 
-                        # ⬇️ 新增：把该球员的分值串回填到"快速批量填充分值"输入框
                         st.session_state.bulk_score_input = ", ".join(
                             f"{float(sc):g}" for sc in record["score_list"]
                         )
@@ -715,7 +699,6 @@ with st.sidebar:
                     if st.button("❌", key=f"del_{idx}", help="删除此记录"):
                         if delete_history_from_db(record["id"]):
                             st.session_state.history_data.pop(real_idx)
-                            # ── 优化：按 id 比较，避免每次 rerun 对大字典做 == 比较 ──
                             if st.session_state.get("view_record_id") == record["id"]:
                                 st.session_state.has_generated = False
                                 st.session_state.view_record = None
@@ -781,7 +764,6 @@ if submitted:
             
     # 3. 豁免分
     exemption_score = 0.0
-    # 先统计每个大类中 S+ (>=10.5) 的数量
     group_s_plus_count = {}
     for group in ABILITY_GROUPS:
         group_key = tuple(group)
@@ -795,14 +777,12 @@ if submitted:
 
     for dim, sc in zip(current_abilities, score_list):
         w = weight_dict.get(dim, 1.0)
-        # 找它属于哪个大类
         belongs_to = None
         for group in ABILITY_GROUPS:
             if dim in group:
                 belongs_to = tuple(group)
                 break
         
-        # 如果满足条件：有归属，权重<1.4，分值<7，且该大类有2个以上S+
         if belongs_to and w < 1.4 and sc < 7:
             if group_s_plus_count.get(belongs_to, 0) >= 2:
                 exemption_score += (10 - sc) * 0.5 * w
@@ -823,7 +803,7 @@ if submitted:
         "score_list": score_list,
         "fill_color": fill_color,
         "edge_color": edge_color,
-        "weighted_score_sum": final_total_score,  # 这里存最终的总分
+        "weighted_score_sum": final_total_score,
         "weighted_max_sum": weighted_max_sum,
         "weighted_avg_score": weighted_avg_score,
         "df_display": pd.DataFrame(display_data)
@@ -848,7 +828,7 @@ if st.session_state.get("has_generated", False):
         st.info(f"📂 正在查看历史记录：{data_to_show['player_name']} (保存于 {data_to_show['timestamp']})")
     else:
         data_to_show = st.session_state.current_data
-        df_display = render_result(data_to_show, animate=True)
+        df_display = render_result(data_to_show)
         
         col_a, col_b = st.columns([1, 4])
         with col_a:
