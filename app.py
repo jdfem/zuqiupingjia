@@ -291,6 +291,8 @@ if "weight_editor_version" not in st.session_state:
     st.session_state.weight_editor_version = 0
 if "selected_pos_name" not in st.session_state:
     st.session_state.selected_pos_name = None
+if "view_record_id" not in st.session_state:          # ← 新增：用于按 id 比较历史记录
+    st.session_state.view_record_id = None
 
 # ==========================================
 # 5. 数据库交互函数
@@ -399,16 +401,27 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
         hovertemplate="%{text}<extra></extra>", name=player_name
     ))
 
+    # ── 优化：49 条径向线合并为 1 个 trace（点数保持 360，视觉完全一致） ──
+    radial_r, radial_theta = [], []
     for a in angles:
-        fig.add_trace(go.Scatterpolar(
-            r=[0, 10], theta=[a, a], mode='lines',
-            line=dict(color='rgba(255, 255, 255, 0.45)', width=0.8), hoverinfo='none', showlegend=False
-        ))
+        radial_r += [0, 10, None]
+        radial_theta += [a, a, None]
+    fig.add_trace(go.Scatterpolar(
+        r=radial_r, theta=radial_theta, mode='lines',
+        line=dict(color='rgba(255, 255, 255, 0.45)', width=0.8), hoverinfo='none', showlegend=False
+    ))
+
+    # ── 优化：4 个内部圆圈合并为 1 个 trace（点数保持 360，视觉完全一致） ──
+    ring_r, ring_theta = [], []
     for r_circle in [2, 4, 6, 8]:
-        fig.add_trace(go.Scatterpolar(
-            r=[r_circle] * 360, theta=theta_circle, mode='lines', 
-            line=dict(color='rgba(255, 255, 255, 0.45)', width=0.8), hoverinfo='none', showlegend=False
-        ))
+        ring_r += [r_circle] * 360 + [None]
+        ring_theta += theta_circle + [None]
+    fig.add_trace(go.Scatterpolar(
+        r=ring_r, theta=ring_theta, mode='lines',
+        line=dict(color='rgba(255, 255, 255, 0.45)', width=0.8), hoverinfo='none', showlegend=False
+    ))
+
+    # 外圈
     fig.add_trace(go.Scatterpolar(
         r=[10] * 360, theta=theta_circle, mode='lines', 
         line=dict(color='rgba(255, 255, 255, 0.8)', width=1.2), hoverinfo='none', showlegend=False
@@ -456,14 +469,10 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
             # ease-out：先快后慢，扩散到位置时减速
             factor = 1 - (1 - t) ** 2
             cur_r = [v * factor for v in r_values]
+            # ── 优化：帧内只传 r；theta/text 由主 trace（索引 5）继承 ──
             frames.append(go.Frame(
-                data=[go.Scatterpolar(
-                    type="scatterpolar",
-                    r=cur_r,
-                    theta=theta_values,
-                    text=hover_texts
-                )],
-                traces=[5],          # 主数据 trace 的索引（前面有 5 个背景圆）
+                data=[go.Scatterpolar(r=cur_r)],
+                traces=[5],
                 name=str(i)
             ))
         fig.frames = frames
@@ -495,11 +504,40 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
 
     return fig
 
-def render_result(data, animate=False):
+
+# ── 优化：缓存图 JSON，参数转 tuple 以确保可哈希；输出与原来逐字节一致 ──
+@st.cache_data(show_spinner=False, max_entries=8)
+def _cached_radar_json(player_name, abilities_tuple, rank_tuple, score_tuple,
+                       weighted_score_sum, weighted_max_sum, weighted_avg_score,
+                       fill_color, edge_color, animate):
     fig = player_radar_plotly(
-        data["player_name"], data["abilities"], data["rank_list"], data["score_list"], 
-        data["weighted_score_sum"], data["weighted_max_sum"], data["weighted_avg_score"],
-        data["fill_color"], data["edge_color"], animate=animate
+        player_name,
+        list(abilities_tuple),
+        list(rank_tuple),
+        list(score_tuple),
+        weighted_score_sum,
+        weighted_max_sum,
+        weighted_avg_score,
+        fill_color,
+        edge_color,
+        animate
+    )
+    return fig.to_plotly_json()
+
+
+def render_result(data, animate=False):
+    # ── 优化：走缓存构造图 JSON，再交给 plotly_chart 渲染 ──
+    fig_json = _cached_radar_json(
+        data["player_name"],
+        tuple(data["abilities"]),
+        tuple(data["rank_list"]),
+        tuple(data["score_list"]),
+        float(data["weighted_score_sum"]),
+        float(data["weighted_max_sum"]),
+        float(data["weighted_avg_score"]),
+        str(data["fill_color"]),
+        str(data["edge_color"]),
+        bool(animate)
     )
     
     chart_config = {
@@ -508,7 +546,7 @@ def render_result(data, animate=False):
         'displaylogo': False
     }
     
-    st.plotly_chart(fig, use_container_width=True, config=chart_config)
+    st.plotly_chart(fig_json, use_container_width=True, config=chart_config)
     
     # 这里的展示保留原始的总分上限展示，因为用户说“总分上限原先就有标在一个地方，那里不用删”
     st.markdown(f"""
@@ -648,6 +686,7 @@ with st.sidebar:
                     st.session_state.history_data = []
                     st.session_state.has_generated = False
                     st.session_state.view_record = None
+                    st.session_state.view_record_id = None
                     st.rerun()
                 
             for idx, record in enumerate(reversed(st.session_state.history_data)):
@@ -657,6 +696,7 @@ with st.sidebar:
                 with col_load:
                     if st.button(f"👤 {record['player_name']}", key=f"load_{idx}", use_container_width=True):
                         st.session_state.view_record = record
+                        st.session_state.view_record_id = record["id"]   # ← 记录 id，供删除时按 id 比较
                         st.session_state.has_generated = True
                         
                         for dim, sc in zip(record["abilities"], record["score_list"]):
@@ -675,9 +715,11 @@ with st.sidebar:
                     if st.button("❌", key=f"del_{idx}", help="删除此记录"):
                         if delete_history_from_db(record["id"]):
                             st.session_state.history_data.pop(real_idx)
-                            if st.session_state.get("view_record") == record:
+                            # ── 优化：按 id 比较，避免每次 rerun 对大字典做 == 比较 ──
+                            if st.session_state.get("view_record_id") == record["id"]:
                                 st.session_state.has_generated = False
                                 st.session_state.view_record = None
+                                st.session_state.view_record_id = None
                             st.rerun()
 
 col1, col2, col3 = st.columns(3)
@@ -790,6 +832,7 @@ if submitted:
     st.session_state.current_data = current_data
     st.session_state.has_generated = True
     st.session_state.view_record = None
+    st.session_state.view_record_id = None
     st.rerun()
 
 if st.session_state.get("has_generated", False):
