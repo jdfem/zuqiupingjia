@@ -358,6 +358,13 @@ if "selected_pos_name" not in st.session_state:
     st.session_state.selected_pos_name = None
 if "view_record_id" not in st.session_state:
     st.session_state.view_record_id = None
+if "view_record" not in st.session_state:
+    st.session_state.view_record = None
+# 新增：删除确认状态
+if "delete_confirm_id" not in st.session_state:
+    st.session_state.delete_confirm_id = None
+if "clear_all_confirm" not in st.session_state:
+    st.session_state.clear_all_confirm = False
 
 # ==========================================
 # 5. 数据库交互函数
@@ -494,7 +501,6 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
 
     dynamic_font_size = 13
 
-    # 标题里的"综合评级"改为基于最终总分
     title_text = (
         f"<b>{player_name}</b><br>"
         f"总分: {weighted_score_sum:.1f}<br>"
@@ -529,11 +535,11 @@ def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_
     return fig
 
 
-# 缓存图 JSON，参数转 tuple 以确保可哈希；输出与原来逐字节一致
+# 缓存图 JSON，加入 _cache_version 保证修改评级逻辑后缓存能自动失效刷新
 @st.cache_data(show_spinner=False, max_entries=8)
 def _cached_radar_json(player_name, abilities_tuple, rank_tuple, score_tuple,
                        weighted_score_sum, weighted_max_sum, weighted_avg_score,
-                       fill_color, edge_color):
+                       fill_color, edge_color, _cache_version="v2"):
     fig = player_radar_plotly(
         player_name,
         list(abilities_tuple),
@@ -558,7 +564,8 @@ def render_result(data):
         float(data["weighted_max_sum"]),
         float(data["weighted_avg_score"]),
         str(data["fill_color"]),
-        str(data["edge_color"])
+        str(data["edge_color"]),
+        _cache_version="v2"  # 强制刷新缓存的关键
     )
     
     chart_config = {
@@ -569,7 +576,6 @@ def render_result(data):
     
     st.plotly_chart(fig_json, use_container_width=True, config=chart_config)
     
-    # 综合评级改为基于最终总分（total_score_to_rank），其余展示项不变
     st.markdown(f"""
     <div style='text-align: center; font-size: 18px; margin-top: -20px; margin-bottom: 20px;'>
         <span style='color: #666;'>总分：</span><b>{data['weighted_score_sum']:.1f}</b> <span style='color: #999;'>/ {data['weighted_max_sum']:.1f}</span>
@@ -616,7 +622,7 @@ with st.sidebar:
     
     if st.button("🔄 一键重置打分", use_container_width=True):
         for key in list(st.session_state.keys()):
-            if key not in ["history_data", "db_loaded", "sb_session", "weight_editor_version"]:
+            if key not in ["history_data", "db_loaded", "sb_session", "weight_editor_version", "view_record", "delete_confirm_id", "clear_all_confirm"]:
                 del st.session_state[key]
         st.session_state.ability_text = "\n".join(DEFAULT_ABILITIES)
         st.session_state.selected_pos_name = None
@@ -722,43 +728,75 @@ with st.sidebar:
         if not st.session_state.history_data:
             st.info("暂无历史记录。")
         else:
-            if st.button("🗑️ 清空所有历史记录", use_container_width=True):
-                if clear_all_history_from_db():
-                    st.session_state.history_data = []
-                    st.session_state.has_generated = False
-                    st.session_state.view_record = None
-                    st.session_state.view_record_id = None
+            # ===== 一键清空：确认提示 =====
+            if st.session_state.get("clear_all_confirm", False):
+                st.warning("⚠️ 您确定要一键清空所有球员历史记录吗？此操作不可恢复！")
+                cc1, cc2 = st.columns(2)
+                with cc1:
+                    if st.button("✅ 确认清空", type="primary", use_container_width=True, key="confirm_clear_all"):
+                        if clear_all_history_from_db():
+                            st.session_state.history_data = []
+                            st.session_state.has_generated = False
+                            st.session_state.view_record = None
+                            st.session_state.view_record_id = None
+                            st.session_state.clear_all_confirm = False
+                            st.rerun()
+                with cc2:
+                    if st.button("❌ 取消", use_container_width=True, key="cancel_clear_all"):
+                        st.session_state.clear_all_confirm = False
+                        st.rerun()
+            else:
+                if st.button("🗑️ 清空所有历史记录", use_container_width=True, key="btn_clear_all"):
+                    st.session_state.clear_all_confirm = True
                     st.rerun()
-                
+
+            # ===== 单条记录列表 =====
             for idx, record in enumerate(reversed(st.session_state.history_data)):
                 real_idx = len(st.session_state.history_data) - 1 - idx
-                col_load, col_del = st.columns([5, 1])
-                
-                with col_load:
-                    if st.button(f"👤 {record['player_name']}", key=f"load_{idx}", use_container_width=True):
-                        st.session_state.view_record = record
-                        st.session_state.view_record_id = record["id"]
-                        st.session_state.has_generated = True
-                        
-                        for dim, sc in zip(record["abilities"], record["score_list"]):
-                            st.session_state[f"slider_{dim}"] = float(sc)
-                        st.session_state.player_name_input = record["player_name"]
-                        st.session_state.edge_color_pick = record.get("edge_color", "#000000")
-                        st.session_state.fill_color_pick = record.get("fill_color", "#87CEEB")
 
-                        st.session_state.bulk_score_input = ", ".join(
-                            f"{float(sc):g}" for sc in record["score_list"]
-                        )
-                        
-                        st.rerun()
-                with col_del:
-                    if st.button("❌", key=f"del_{idx}", help="删除此记录"):
-                        if delete_history_from_db(record["id"]):
-                            st.session_state.history_data.pop(real_idx)
-                            if st.session_state.get("view_record_id") == record["id"]:
-                                st.session_state.has_generated = False
-                                st.session_state.view_record = None
-                                st.session_state.view_record_id = None
+                # 如果当前记录正处于“待确认删除”状态，显示确认提示
+                if st.session_state.get("delete_confirm_id") == record["id"]:
+                    st.warning(f"⚠️ 您确定要删除球员 **{record['player_name']}** 的历史记录吗？")
+                    dc1, dc2 = st.columns(2)
+                    with dc1:
+                        if st.button("✅ 确认删除", type="primary", use_container_width=True,
+                                     key=f"confirm_del_{record['id']}"):
+                            if delete_history_from_db(record["id"]):
+                                st.session_state.history_data.pop(real_idx)
+                                if st.session_state.get("view_record_id") == record["id"]:
+                                    st.session_state.has_generated = False
+                                    st.session_state.view_record = None
+                                    st.session_state.view_record_id = None
+                                st.session_state.delete_confirm_id = None
+                                st.rerun()
+                    with dc2:
+                        if st.button("❌ 取消", use_container_width=True,
+                                     key=f"cancel_del_{record['id']}"):
+                            st.session_state.delete_confirm_id = None
+                            st.rerun()
+                else:
+                    # 正常显示：加载 + 删除按钮
+                    col_load, col_del = st.columns([5, 1])
+                    with col_load:
+                        if st.button(f"👤 {record['player_name']}", key=f"load_{idx}", use_container_width=True):
+                            st.session_state.view_record = record
+                            st.session_state.view_record_id = record["id"]
+                            st.session_state.has_generated = True
+
+                            for dim, sc in zip(record["abilities"], record["score_list"]):
+                                st.session_state[f"slider_{dim}"] = float(sc)
+                            st.session_state.player_name_input = record["player_name"]
+                            st.session_state.edge_color_pick = record.get("edge_color", "#000000")
+                            st.session_state.fill_color_pick = record.get("fill_color", "#87CEEB")
+
+                            st.session_state.bulk_score_input = ", ".join(
+                                f"{float(sc):g}" for sc in record["score_list"]
+                            )
+                            st.rerun()
+                    with col_del:
+                        if st.button("❌", key=f"del_{idx}", help="删除此记录"):
+                            # 不直接删除，先进入待确认状态
+                            st.session_state.delete_confirm_id = record["id"]
                             st.rerun()
 
 col1, col2, col3 = st.columns(3)
