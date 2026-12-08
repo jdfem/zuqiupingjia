@@ -41,11 +41,11 @@ def score_to_rank(score):
 def total_score_to_rank(total_score):
     """综合评级：基于最终总分（含基础分+长板奖励分+豁免分）"""
     total_score = float(total_score)
-    if total_score >= 570: return "球王级"
-    elif total_score >= 520: return "殿堂级"
-    elif total_score >= 460: return "历史级"
-    elif total_score >= 400: return "洲际级"
-    elif total_score >= 340: return "世界级"
+    if total_score >= 590: return "球王级"
+    elif total_score >= 530: return "殿堂级"
+    elif total_score >= 480: return "历史级"
+    elif total_score >= 420: return "世界级"
+    elif total_score >= 360: return "洲际级"
     elif total_score >= 280: return "国脚级"
     else: return "职业"
 
@@ -706,12 +706,12 @@ with st.sidebar:
 
 | 总分区间 | 综合评级 |
 |---|---|
-| **≥ 570** | **球王级** |
-| **520 – 569.9** | **殿堂级** |
-| **460 – 519.9** | **历史级** |
-| **400 – 459.9** | **洲际级** |
-| **340 – 399.9** | **世界级** |
-| **280 – 339.9** | **国脚级** |
+| **≥ 590** | **球王级** |
+| **530 – 589.9** | **殿堂级** |
+| **480 – 529.9** | **历史级** |
+| **420 – 479.9** | **世界级** |
+| **360 – 419.9** | **洲际级** |
+| **280 – 359.9** | **国脚级** |
 | **< 280** | **职业** |
         """)
 
