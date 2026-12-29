@@ -68,10 +68,13 @@ def hex_to_rgba(hex_color, alpha=0.7):
     hex_color = str(hex_color).lstrip('#')
     if len(hex_color) == 3:
         hex_color = ''.join([c * 2 for c in hex_color])
-    r = int(hex_color[0:2], 16)
-    g = int(hex_color[2:4], 16)
-    b = int(hex_color[4:6], 16)
-    return f"rgba({r}, {g}, {b}, {alpha})"
+    try:
+        r = int(hex_color[0:2], 16)
+        g = int(hex_color[2:4], 16)
+        b = int(hex_color[4:6], 16)
+        return f"rgba({r}, {g}, {b}, {alpha})"
+    except Exception:
+        return f"rgba(212, 175, 55, {alpha})"
 
 def file_to_data_uri(uploaded_file):
     if uploaded_file is None:
@@ -83,7 +86,7 @@ def file_to_data_uri(uploaded_file):
 
 def get_default_card_profile(player_name="", position_text=""):
     return {
-        "_schema_v": 3,
+        "_schema_v": 4,
         "season": "",
         "card_number": "",
         "english_name": "",
@@ -98,6 +101,8 @@ def get_default_card_profile(player_name="", position_text=""):
         "photo_url": "",
         "club_badge_url": "",
         "nation_badge_url": "",
+        "card_border_color": "#d4af37",
+        "card_bg_url": "",
     }
 
 def ensure_card_profile(data):
@@ -124,7 +129,12 @@ def ensure_card_profile(data):
                     t for t in cp["tags"]
                     if isinstance(t, dict) and str(t.get("text", "")).strip() not in ("", "位置待定")
                 ]
-        cp["_schema_v"] = 3
+        if cp.get("_schema_v", 1) < 4:
+            if not cp.get("card_border_color"):
+                cp["card_border_color"] = "#d4af37"
+            if "card_bg_url" not in cp:
+                cp["card_bg_url"] = ""
+        cp["_schema_v"] = 4
         for k, v in default_cp.items():
             if k == "tags" and k in cp and isinstance(cp[k], list):
                 continue
@@ -588,7 +598,7 @@ def player_radar_plotly(
 def _cached_radar_json(
     player_name, abilities_tuple, rank_tuple, score_tuple,
     weighted_score_sum, weighted_max_sum, weighted_avg_score,
-    fill_color, edge_color, compact=False, _cache_version="v7"
+    fill_color, edge_color, compact=False, _cache_version="v8"
 ):
     fig = player_radar_plotly(
         player_name,
@@ -617,7 +627,7 @@ def render_radar_only(data, compact=False):
         str(data.get("fill_color", "#e02020")),
         str(data.get("edge_color", "#d4af37")),
         compact=compact,
-        _cache_version="v7"
+        _cache_version="v8"
     )
     chart_config = {
         'displayModeBar': True,
@@ -650,7 +660,7 @@ def render_result(data):
 
 
 # ==========================================
-# 6.5 展示模式组件（卡面撑满左栏 + 图二式布局）
+# 6.5 展示模式组件（自定义卡面背景与边框）
 # ==========================================
 def render_player_card_html(data, cp):
     player_name = html.escape(data.get("player_name", "未命名球员"))
@@ -668,11 +678,20 @@ def render_player_card_html(data, cp):
     story_raw = str(cp.get("story", "")).strip()
     story_html = html.escape(story_raw).replace("\n", "<br>")
 
+    border_color = str(cp.get("card_border_color", "") or "#d4af37").strip()
+    border_rgba = hex_to_rgba(border_color, 0.42)
+    card_bg_url = html.escape(str(cp.get("card_bg_url", "")).strip(), quote=True)
+
     score_sum = data.get("weighted_score_sum", 0)
     overall_rank = total_score_to_rank(score_sum)
 
+    if card_bg_url:
+        card_bg_css = f"background: url('{card_bg_url}') center / 100% 100% no-repeat;"
+    else:
+        card_bg_css = "background: linear-gradient(165deg, #2b0505 0%, #520c0c 42%, #1a0303 100%);"
+
     season_html = (
-        f"<div style='color:#ffd86b; font-size:20px; font-weight:900; letter-spacing:0.5px; margin-top:4px;'>{season}</div>"
+        f"<div style='color:#ffd86b; font-size:20px; font-weight:900; letter-spacing:0.5px; margin-top:4px; text-shadow:0 2px 6px #000;'>{season}</div>"
         if season else ""
     )
     number_html = (
@@ -680,28 +699,27 @@ def render_player_card_html(data, cp):
         if card_num else ""
     )
     subtitle_html = (
-        f"<div style='color:#ffb347; font-size:18px; margin-top:6px; font-weight:800; letter-spacing:1px;'>{subtitle}</div>"
+        f"<div style='color:#ffb347; font-size:18px; margin-top:6px; font-weight:800; letter-spacing:1px; text-shadow:0 2px 6px #000;'>{subtitle}</div>"
         if subtitle else ""
     )
     pos_html = (
-        f"<span style='color:#fff; font-weight:900; font-size:20px; letter-spacing:0.5px;'>{pos_text}</span>"
+        f"<span style='color:#fff; font-weight:900; font-size:20px; letter-spacing:0.5px; text-shadow:0 1px 4px #000;'>{pos_text}</span>"
         if pos_text else ""
     )
 
     if photo_url:
         photo_html = f"""
-        <div style="flex:1 1 440px; min-height:440px; overflow:hidden; border-bottom:2px solid #d4af37; background:#120404;">
+        <div style="flex:1 1 440px; min-height:440px; overflow:hidden; border-bottom:2px solid {border_color}; background:rgba(0,0,0,0.25);">
             <img src="{photo_url}" style="width:100%; height:100%; object-fit:cover; object-position:center 15%; display:block;" />
         </div>
         """
     else:
-        photo_html = """
-        <div style="flex:1 1 440px; min-height:440px; background:radial-gradient(circle at 50% 35%, #5a1010 0%, #220808 65%, #0f0404 100%); display:flex; align-items:center; justify-content:center; border-bottom:2px solid #d4af37; color:rgba(255,215,120,0.34); font-size:42px; font-weight:900; letter-spacing:6px;">
+        photo_html = f"""
+        <div style="flex:1 1 440px; min-height:440px; background:radial-gradient(circle at 50% 35%, rgba(90,16,16,0.85) 0%, rgba(34,8,8,0.9) 65%, rgba(15,4,4,0.95) 100%); display:flex; align-items:center; justify-content:center; border-bottom:2px solid {border_color}; color:rgba(255,215,120,0.34); font-size:42px; font-weight:900; letter-spacing:6px;">
             经典照片位
         </div>
         """
 
-    # 队徽放大并仅保留预留槽位（无文字说明），放在故事上方
     nation_slot_html = (
         f"<img src='{nation_badge}' style='max-height:76px; max-width:110px; width:auto; height:auto; object-fit:contain; border-radius:6px; display:block;' />"
         if nation_badge else
@@ -710,14 +728,14 @@ def render_player_card_html(data, cp):
     club_slot_html = (
         f"<img src='{club_badge}' style='max-height:92px; max-width:92px; width:auto; height:auto; object-fit:contain; display:block;' />"
         if club_badge else
-        "<div style='height:92px; width:92px; border:2px dashed rgba(212,175,55,0.58); border-radius:14px; background:rgba(212,175,55,0.07);'></div>"
+        f"<div style='height:92px; width:92px; border:2px dashed {border_color}; border-radius:14px; background:rgba(0,0,0,0.15);'></div>"
     )
 
     card_html = f"""
-    <div style="width:100%; height:1240px; box-sizing:border-box; display:flex; flex-direction:column; background:linear-gradient(165deg, #2b0505 0%, #520c0c 42%, #1a0303 100%); border:3px solid #d4af37; border-radius:20px; box-shadow:0 0 30px rgba(212,175,55,0.38), inset 0 0 24px rgba(0,0,0,0.8); overflow:hidden; color:#fff; font-family:'SimHei', sans-serif;">
-        <div style="flex:0 0 auto; display:flex; justify-content:space-between; align-items:flex-start; padding:16px 22px 12px 22px; background:linear-gradient(90deg, rgba(212,175,55,0.26), rgba(120,20,20,0.55)); border-bottom:1.5px solid rgba(212,175,55,0.65);">
+    <div style="width:100%; height:1240px; box-sizing:border-box; display:flex; flex-direction:column; {card_bg_css} border:3px solid {border_color}; border-radius:20px; box-shadow:0 0 30px {border_rgba}, inset 0 0 24px rgba(0,0,0,0.65); overflow:hidden; color:#fff; font-family:'SimHei', sans-serif;">
+        <div style="flex:0 0 auto; display:flex; justify-content:space-between; align-items:flex-start; padding:16px 22px 12px 22px; background:linear-gradient(90deg, rgba(0,0,0,0.32), rgba(0,0,0,0.16)); border-bottom:1.5px solid {border_color};">
             <div style="display:flex; flex-direction:column; align-items:flex-start;">
-                <span style="background:#b31212; color:#ffd86b; border:2px solid #ffd86b; padding:5px 18px; border-radius:9px; font-size:20px; font-weight:900; letter-spacing:1.5px;">{overall_rank}</span>
+                <span style="background:#b31212; color:#ffd86b; border:2px solid {border_color}; padding:5px 18px; border-radius:9px; font-size:20px; font-weight:900; letter-spacing:1.5px;">{overall_rank}</span>
                 {season_html}
             </div>
             {number_html}
@@ -725,18 +743,18 @@ def render_player_card_html(data, cp):
 
         {photo_html}
 
-        <div style="flex:0 0 auto; padding:16px 20px 12px 20px; text-align:center; background:linear-gradient(180deg, rgba(20,4,4,0.45), rgba(20,4,4,0.15));">
-            <div style="color:#ffd86b; font-size:28px; font-weight:900; letter-spacing:1.5px; line-height:1.2; text-shadow:0 2px 8px rgba(0,0,0,0.8);">{eng_name}</div>
-            <div style="color:#ffe8b0; font-size:22px; font-weight:900; margin-top:4px; line-height:1.25; letter-spacing:1px;">{player_name}</div>
+        <div style="flex:0 0 auto; padding:16px 20px 12px 20px; text-align:center; background:linear-gradient(180deg, rgba(0,0,0,0.38), rgba(0,0,0,0.16));">
+            <div style="color:#ffd86b; font-size:28px; font-weight:900; letter-spacing:1.5px; line-height:1.2; text-shadow:0 2px 8px rgba(0,0,0,0.85);">{eng_name}</div>
+            <div style="color:#ffe8b0; font-size:22px; font-weight:900; margin-top:4px; line-height:1.25; letter-spacing:1px; text-shadow:0 2px 6px rgba(0,0,0,0.85);">{player_name}</div>
             {subtitle_html}
         </div>
 
-        <div style="flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 22px; background:rgba(0,0,0,0.32); border-top:2px solid rgba(212,175,55,0.5); border-bottom:2px solid rgba(212,175,55,0.5);">
+        <div style="flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 22px; background:rgba(0,0,0,0.36); border-top:2px solid {border_color}; border-bottom:2px solid {border_color};">
             <div style="flex:0 0 auto;">
                 {nation_slot_html}
             </div>
             <div style="flex:1 1 auto; display:flex; align-items:center; justify-content:center; gap:16px;">
-                <span style="color:#ffd86b; font-weight:900; font-size:20px; letter-spacing:1px;">{pa_text}</span>
+                <span style="color:#ffd86b; font-weight:900; font-size:20px; letter-spacing:1px; text-shadow:0 1px 4px #000;">{pa_text}</span>
                 {pos_html}
             </div>
             <div style="flex:0 0 auto;">
@@ -745,13 +763,13 @@ def render_player_card_html(data, cp):
         </div>
 
         <div style="flex:1 1 auto; min-height:0; padding:14px 20px 10px 20px; display:flex; flex-direction:column;">
-            <div style="flex:1 1 auto; min-height:0; overflow-y:auto; background:rgba(0,0,0,0.34); border-left:4px solid #d4af37; border-radius:10px; padding:16px 18px; font-size:16.5px; line-height:1.85; color:#f7ebd8;">
-                {story_html if story_html else '<span style="color:rgba(255,215,120,0.45);">暂无故事内容，可在下方编辑区添加。</span>'}
+            <div style="flex:1 1 auto; min-height:0; overflow-y:auto; background:rgba(0,0,0,0.42); border-left:4px solid {border_color}; border-radius:10px; padding:16px 18px; font-size:16.5px; line-height:1.85; color:#f7ebd8;">
+                {story_html if story_html else '<span style="color:rgba(255,215,120,0.5);">暂无故事内容，可在下方编辑区添加。</span>'}
             </div>
         </div>
 
-        <div style="flex:0 0 auto; padding:8px 20px 14px 20px; text-align:center; background:rgba(0,0,0,0.28); border-top:1px solid rgba(212,175,55,0.35);">
-            <div style="color:rgba(255,216,107,0.75); font-size:13px; letter-spacing:4px; font-weight:700;">FOOTBALL PLAYER</div>
+        <div style="flex:0 0 auto; padding:8px 20px 14px 20px; text-align:center; background:rgba(0,0,0,0.32); border-top:1px solid {border_color};">
+            <div style="color:rgba(255,216,107,0.78); font-size:13px; letter-spacing:4px; font-weight:700;">FOOTBALL PLAYER</div>
         </div>
     </div>
     """
@@ -759,6 +777,7 @@ def render_player_card_html(data, cp):
 
 
 def render_tags_and_brief_box(data, cp, overall_rank):
+    border_color = str(cp.get("card_border_color", "") or "#d4af37").strip()
     tags = cp.get("tags", [])
     pills = []
     if isinstance(tags, list):
@@ -791,13 +810,13 @@ def render_tags_and_brief_box(data, cp, overall_rank):
     pos_span = f" · {pos_text}" if pos_text else ""
 
     block = f"""
-    <div style="width:100%; background:linear-gradient(135deg, rgba(38,6,6,0.96), rgba(72,12,12,0.92)); border:2px solid rgba(212,175,55,0.65); border-radius:18px; padding:20px 24px; color:#f3e7d3; font-family:'SimHei', sans-serif; box-shadow:0 0 20px rgba(0,0,0,0.32); margin-bottom:14px;">
+    <div style="width:100%; background:linear-gradient(135deg, rgba(38,6,6,0.96), rgba(72,12,12,0.92)); border:2px solid {border_color}; border-radius:18px; padding:20px 24px; color:#f3e7d3; font-family:'SimHei', sans-serif; box-shadow:0 0 20px rgba(0,0,0,0.32); margin-bottom:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
             <span style="font-size:22px; font-weight:900; color:#ffd86b;">{player_name}{pos_span} <span style="font-size:17px; color:#ffb347;">· {overall_rank}</span></span>
             <span style="font-size:16px; color:#ffd86b; font-weight:800;">总分 {score_sum:.1f} | 加权均分 {avg_score:.2f} / 11.0</span>
         </div>
         {tags_row_html}
-        <div style="font-size:16.5px; line-height:1.7; color:#f7ebd8; background:rgba(0,0,0,0.26); border-left:4px solid #d4af37; border-radius:8px; padding:12px 16px;">
+        <div style="font-size:16.5px; line-height:1.7; color:#f7ebd8; background:rgba(0,0,0,0.26); border-left:4px solid {border_color}; border-radius:8px; padding:12px 16px;">
             {brief_html if brief_html else '暂无简要介绍，可在下方编辑区添加。'}
         </div>
     </div>
@@ -833,23 +852,14 @@ def render_display_mode(data):
         with right_col:
             render_tags_and_brief_box(data, cp, overall_rank)
             render_radar_only(data, compact=True)
-            st.markdown(
-                compact_html(f"""
-                <div style='text-align:center; font-size:16px; color:#555; margin-top:-14px; margin-bottom:8px;'>
-                    总分：<b>{data['weighted_score_sum']:.1f}</b> / {data['weighted_max_sum']:.1f}
-                    &nbsp;|&nbsp; 加权均分：<b>{data['weighted_avg_score']:.2f}</b> / 11.0
-                    &nbsp;|&nbsp; 综合评级：<b>{overall_rank}</b>
-                </div>
-                """),
-                unsafe_allow_html=True
-            )
+            # 展示模式不再在雷达图下方重复显示总分/均分/评级
 
 
 def render_card_editor(data, cp):
     uid = str(data.get("id") or data.get("player_name", "player"))
     st.markdown("---")
-    with st.expander("✏️ 编辑展示卡面（年份/号码/标签/照片/队徽/简要介绍/故事）", expanded=False):
-        st.caption("卡面撑满左侧展示栏，采用参考图二布局：照片 → 姓名 → 大队徽行（故事上方）→ 故事。队徽位置为预留槽位，上传或填写 URL 后显示。")
+    with st.expander("✏️ 编辑展示卡面（年份/号码/标签/照片/队徽/自制卡面背景/边框颜色/简介/故事）", expanded=False):
+        st.caption("卡面撑满左侧展示栏。可自定义卡面边框/外线颜色，也可直接上传自制卡面背景图（PNG/JPG/WebP），其余内容正常叠加。")
         c1, c2, c3 = st.columns(3)
         with c1:
             cp["season"] = st.text_input("赛季 / 年份（手动设置）", value=cp.get("season", ""), placeholder="例如：2014-15", key=f"cp_season_{uid}")
@@ -862,6 +872,11 @@ def render_card_editor(data, cp):
         with c3:
             cp["club_name"] = st.text_input("俱乐部名称", value=cp.get("club_name", ""), key=f"cp_club_{uid}")
             cp["nation_name"] = st.text_input("国家队名称", value=cp.get("nation_name", ""), key=f"cp_nat_{uid}")
+            cp["card_border_color"] = st.color_picker(
+                "卡面外线 / 边框颜色",
+                value=cp.get("card_border_color", "#d4af37") or "#d4af37",
+                key=f"cp_border_color_{uid}"
+            )
 
         st.markdown("##### 1) 标签管理（分类仅用于整理，展示时只显示标签文本；同类可添加多个）")
         tags_list = cp.get("tags", [])
@@ -900,11 +915,11 @@ def render_card_editor(data, cp):
 
         st.markdown("##### 2) 简要介绍与故事")
         cp["brief_intro"] = st.text_area("简要介绍（放雷达图上方背景区）", value=cp.get("brief_intro", ""), height=80, key=f"cp_brief_{uid}")
-        cp["story"] = st.text_area("球员介绍及故事（放卡面队徽行下方）", value=cp.get("story", ""), height=130, key=f"cp_story_{uid}")
+        cp["story"] = st.text_area("球员介绍及故事（放卡面内部队徽行下方）", value=cp.get("story", ""), height=130, key=f"cp_story_{uid}")
 
-        st.markdown("##### 3) 照片与队徽（支持 URL 或本地上传）")
+        st.markdown("##### 3) 照片、队徽与自制卡面背景（支持 URL 或本地上传）")
         st.caption("若同时填写 URL 和上传文件，优先使用上传的文件。")
-        u1, u2, u3 = st.columns(3)
+        u1, u2, u3, u4 = st.columns(4)
         with u1:
             photo_url_in = st.text_input(
                 "经典照片 URL",
@@ -938,6 +953,20 @@ def render_card_editor(data, cp):
                 cp["nation_badge_url"] = file_to_data_uri(nation_file)
             elif nation_url_in.strip():
                 cp["nation_badge_url"] = nation_url_in.strip()
+        with u4:
+            bg_url_in = st.text_input(
+                "自制卡面背景 URL",
+                value=cp.get("card_bg_url", "") if not str(cp.get("card_bg_url", "")).startswith("data:") else "",
+                key=f"cp_bg_url_{uid}"
+            )
+            bg_file = st.file_uploader("或上传自制卡面背景图", type=["png", "jpg", "jpeg", "webp"], key=f"cp_bg_file_{uid}")
+            if bg_file is not None:
+                cp["card_bg_url"] = file_to_data_uri(bg_file)
+            elif bg_url_in.strip():
+                cp["card_bg_url"] = bg_url_in.strip()
+            if cp.get("card_bg_url", "") and st.button("清除已上传卡面背景", use_container_width=True, key=f"clear_bg_{uid}"):
+                cp["card_bg_url"] = ""
+                st.rerun()
 
         if st.button("✅ 应用并更新展示卡面", type="primary", use_container_width=True):
             data["card_profile"] = cp
@@ -1177,10 +1206,9 @@ with st.expander("📖 点击查看：看板使用总说明", expanded=False):
     3. **分值与评级**：分值范围为0-11，评级范围为H-X，其中雷达图的白色基准线为 10 分，若某维度达到 10.5 (S+) 或 11 (X)，图形将会**超出边缘**。
     4. **位置权重预设**：评分模式左侧边栏提供不同位置权重预设的一键载入。
     5. **云端记录**：数据已接入云端数据库并开启**账号隔离**。注册登录后，历史记录将永久保存且不同账号互相独立。
-    6. **双模式切换**：顶部可一键切换「评分模式」与「展示模式」。展示模式隐藏侧边栏并启用独立展示区：左侧卡面竖版撑满整栏（照片→姓名→大队徽行→故事→底标）；右侧上方为「标签+简要介绍」背景区，下方为超大大雷达图。
-    7. **标签展示规则**：分类（极特殊/地位/特点/位置）仅在编辑区用于整理，实际展示只显示你输入的标签文本，颜色按评级色系发光；同类标签可添加多个。
-    8. **队徽与故事位置**：大队徽预留槽位位于姓名下方、故事上方，队徽行宽度撑满卡面。
-    9. **综合评级说明**：最终的综合评级基于**最终总分**（基础分 + 长板奖励分 + 豁免分），与单个维度的 H–X 评级是两套独立体系。
+    6. **双模式切换**：顶部可一键切换「评分模式」与「展示模式」。展示模式隐藏侧边栏并启用独立展示区：左侧卡面撑满左栏，右侧上方为「标签+简要介绍」背景区，下方为超大大雷达图，不再重复显示底部分数条。
+    7. **自定义卡面**：展示模式编辑区可调整卡面外线/边框颜色，也支持直接上传自制卡面背景图；队徽、照片、故事等正常叠加。
+    8. **综合评级说明**：最终的综合评级基于**最终总分**（基础分 + 长板奖励分 + 豁免分），与单个维度的 H–X 评级是两套独立体系。
     """)
 
 # ==========================================
