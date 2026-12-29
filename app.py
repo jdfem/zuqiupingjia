@@ -1,5 +1,5 @@
 # ==========================================
-# 足球球员评分看板 (Plotly 邮箱登录+系数加成版)
+# 足球球员评分看板 (Plotly 邮箱登录+系数加成+双模式展示卡)
 # ==========================================
 import streamlit as st
 import numpy as np
@@ -8,10 +8,24 @@ import plotly.graph_objects as go
 from datetime import datetime
 from supabase import create_client, Client
 import re
+import base64
+import html
 
 # ==========================================
-# 1. 核心逻辑：评级函数
+# 1. 核心逻辑：评级函数与公共色系
 # ==========================================
+RANK_COLOR_MAP = {
+    "X": "#e033ff", "S+": "#ff0000", "S": "#ff333b", "S-": "#ff646a",
+    "A+": "#ff6200", "A": "#ff8529", "A-": "#ffa85c", "B+": "#40b8b8",
+    "B": "#3098c8", "B-": "#2078c0", "C+": "#d4d020", "C": "#b0d840",
+    "C-": "#80cc60", "D+": "#00a829", "D": "#28c24f", "D-": "#52d874",
+    "E+": "#ffaa00", "E": "#ffc033", "E-": "#ffd770", "F": "#4058a8",
+    "G": "#604898", "H": "#703878"
+}
+
+TAG_CATEGORIES = ["极特殊", "地位", "特点", "位置"]
+RANK_OPTIONS = list(RANK_COLOR_MAP.keys())
+
 def score_to_rank(score):
     """维度评级：H 到 X（保持不变）"""
     score = float(score)
@@ -48,6 +62,50 @@ def total_score_to_rank(total_score):
     elif total_score >= 360: return "洲际级"
     elif total_score >= 280: return "国脚级"
     else: return "职业"
+
+def file_to_data_uri(uploaded_file):
+    if uploaded_file is None:
+        return ""
+    bytes_data = uploaded_file.getvalue()
+    b64 = base64.b64encode(bytes_data).decode("utf-8")
+    mime = uploaded_file.type or "image/png"
+    return f"data:{mime};base64,{b64}"
+
+def get_default_card_profile(player_name="", position_text="RW / F9"):
+    return {
+        "season": "2014-15",
+        "card_tier": "超殿堂",
+        "card_number": "10",
+        "english_name": "",
+        "subtitle": "核心灵魂",
+        "position_text": position_text,
+        "pa_text": "PA",
+        "club_name": "FC Barcelona",
+        "nation_name": "Argentina",
+        "tags": [
+            {"category": "极特殊", "text": "历史极境", "rank": "X"},
+            {"category": "地位", "text": "球队灵魂", "rank": "S+"},
+            {"category": "特点", "text": "盘带推进", "rank": "S"},
+            {"category": "位置", "text": "RW / F9", "rank": "A+"},
+        ],
+        "story": "在这里填写球员的经典比赛、生涯故事与介绍……",
+        "photo_url": "",
+        "club_badge_url": "",
+        "nation_badge_url": "",
+    }
+
+def ensure_card_profile(data):
+    if not isinstance(data, dict):
+        return get_default_card_profile()
+    cp = data.get("card_profile")
+    if not isinstance(cp, dict):
+        cp = get_default_card_profile(data.get("player_name", ""))
+        data["card_profile"] = cp
+    else:
+        default_cp = get_default_card_profile(data.get("player_name", ""))
+        for k, v in default_cp.items():
+            cp.setdefault(k, v)
+    return cp
 
 # ==========================================
 # 2. Supabase 初始化与邮箱登录
@@ -107,7 +165,6 @@ ABILITY_GROUPS = [
 
 DEFAULT_ABILITIES = [item for group in ABILITY_GROUPS for item in group]
 
-# 维度 -> 大类的映射
 DIM_TO_GROUP = {}
 for group in ABILITY_GROUPS:
     for dim in group:
@@ -207,7 +264,6 @@ POSITION_PRESETS = {
     }
 }
 
-# 维度详细说明文案
 ABILITY_DESC_MD = """
 **一、传球类（1–7）**
 
@@ -286,7 +342,6 @@ ABILITY_DESC_MD = """
 49. **赛场情绪**：情绪管理能力，减少冲动犯规、头脑发热、动作变形；也包含对队友的鼓舞、对对手的震慑。
 """
 
-# X评级参考对象默认球员
 DEFAULT_REFERENCE_PLAYERS = {
     "短传衔接": "哈维",
     "长传转移": "皮尔洛",
@@ -347,9 +402,9 @@ if "has_generated" not in st.session_state:
 if "player_name_input" not in st.session_state:
     st.session_state.player_name_input = ""
 if "edge_color_pick" not in st.session_state:
-    st.session_state.edge_color_pick = "#000000"
+    st.session_state.edge_color_pick = "#d4af37"
 if "fill_color_pick" not in st.session_state:
-    st.session_state.fill_color_pick = "#87CEEB"
+    st.session_state.fill_color_pick = "#e02020"
 if "history_data" not in st.session_state:
     st.session_state.history_data = []
 if "weight_editor_version" not in st.session_state:
@@ -360,11 +415,14 @@ if "view_record_id" not in st.session_state:
     st.session_state.view_record_id = None
 if "view_record" not in st.session_state:
     st.session_state.view_record = None
-# 新增：删除确认状态
 if "delete_confirm_id" not in st.session_state:
     st.session_state.delete_confirm_id = None
 if "clear_all_confirm" not in st.session_state:
     st.session_state.clear_all_confirm = False
+if "view_mode" not in st.session_state:
+    st.session_state.view_mode = "评分模式"
+if "current_data" not in st.session_state:
+    st.session_state.current_data = None
 
 # ==========================================
 # 5. 数据库交互函数
@@ -375,8 +433,9 @@ def load_history_from_db():
         history = []
         for row in response.data:
             record = row["data"]
-            record["id"] = row["id"] 
+            record["id"] = row["id"]
             record["timestamp"] = row["created_at"]
+            ensure_card_profile(record)
             history.append(record)
         return history
     except Exception as e:
@@ -385,6 +444,7 @@ def load_history_from_db():
 
 def save_history_to_db(player_data):
     try:
+        ensure_card_profile(player_data)
         supabase.table("players").delete().eq("player_name", player_data["player_name"]).execute()
         supabase.table("players").insert({
             "player_name": player_data["player_name"],
@@ -411,7 +471,6 @@ def clear_all_history_from_db():
         st.error(f"清空失败：{e}")
         return False
 
-# 页面初次加载时，从数据库拉取最新历史
 if "db_loaded" not in st.session_state:
     st.session_state.history_data = load_history_from_db()
     st.session_state.db_loaded = True
@@ -419,127 +478,138 @@ if "db_loaded" not in st.session_state:
 # ==========================================
 # 6. 绘图与渲染
 # ==========================================
-def player_radar_plotly(player_name, abilities, rank_list, score_list, weighted_score_sum, weighted_max_sum, weighted_avg_score, fill_color="#87CEEB", edge_color="#000000"):
-    
+def hex_to_rgba(hex_color, alpha=0.7):
+    hex_color = str(hex_color).lstrip('#')
+    if len(hex_color) == 3:
+        hex_color = ''.join([c * 2 for c in hex_color])
+    r = int(hex_color[0:2], 16)
+    g = int(hex_color[2:4], 16)
+    b = int(hex_color[4:6], 16)
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+def player_radar_plotly(
+    player_name, abilities, rank_list, score_list,
+    weighted_score_sum, weighted_max_sum, weighted_avg_score,
+    fill_color="#e02020", edge_color="#d4af37",
+    compact=False, dark_bg=False
+):
     n = len(abilities)
     angles = np.linspace(0, 360, n, endpoint=False).tolist()
     r_values = score_list + [score_list[0]]
     theta_values = angles + [angles[0]]
-    rank_values = rank_list + [rank_list[0]]
-    
-    fixed_color_map = {
-        "X": "#e033ff", "S+": "#ff0000", "S": "#ff333b", "S-": "#ff646a", 
-        "A+": "#ff6200", "A": "#ff8529", "A-": "#ffa85c", "B+": "#40b8b8", 
-        "B": "#3098c8", "B-": "#2078c0", "C+": "#d4d020", "C": "#b0d840", 
-        "C-": "#80cc60", "D+": "#00a829", "D": "#28c24f", "D-": "#52d874", 
-        "E+": "#ffaa00", "E": "#ffc033", "E-": "#ffd770", "F": "#4058a8", 
-        "G": "#604898", "H": "#703878"
-    }
 
     tick_texts = []
     for ab, rk in zip(abilities, rank_list):
-        color = fixed_color_map.get(rk, "#333333")
+        color = RANK_COLOR_MAP.get(rk, "#333333")
         text = f"{ab}<br><span style='color:{color}; font-weight:bold;'>({rk})</span>"
         tick_texts.append(text)
 
-    hover_texts = [f"<b>{ab}</b><br>分值: {sc:.1f}<br>评级: {rk}" for ab, sc, rk in zip(abilities, score_list, rank_list)]
+    hover_texts = [
+        f"<b>{ab}</b><br>分值: {sc:.1f}<br>评级: {rk}"
+        for ab, sc, rk in zip(abilities, score_list, rank_list)
+    ]
     hover_texts.append(hover_texts[0])
 
-    def hex_to_rgba(hex_color, alpha=0.7): 
-        hex_color = hex_color.lstrip('#')
-        if len(hex_color) == 3:
-            hex_color = ''.join([c*2 for c in hex_color])
-        r = int(hex_color[0:2], 16)
-        g = int(hex_color[2:4], 16)
-        b = int(hex_color[4:6], 16)
-        return f"rgba({r}, {g}, {b}, {alpha})"
-
-    fill_rgba = hex_to_rgba(fill_color, alpha=0.7)
+    fill_rgba = hex_to_rgba(fill_color, alpha=0.78)
     fig = go.Figure()
-    
+
     theta_circle = np.linspace(0, 360, 360).tolist()
-    bg_colors = ["#f5f5f5", "#ffffff", "#f5f5f5", "#ffffff", "#f5f5f5"] 
+    bg_colors = ["#f5f5f5", "#ffffff", "#f5f5f5", "#ffffff", "#f5f5f5"]
     bg_radii = [10, 8, 6, 4, 2]
-    
+
     for radius, color in zip(bg_radii, bg_colors):
         fig.add_trace(go.Scatterpolar(
-            r=[radius] * 360, theta=theta_circle, fill='toself', fillcolor=color, 
+            r=[radius] * 360, theta=theta_circle, fill='toself', fillcolor=color,
             mode='lines', line=dict(width=0, color=color), hoverinfo='none', showlegend=False
         ))
-        
+
     fig.add_trace(go.Scatterpolar(
         r=r_values, theta=theta_values, fill='toself', fillcolor=fill_rgba,
-        line=dict(color=edge_color, width=2.5), text=hover_texts, 
-        hovertemplate="%{text}<extra></extra>", name=player_name
+        line=dict(color=edge_color, width=3 if compact else 2.5),
+        text=hover_texts, hovertemplate="%{text}<extra></extra>", name=player_name
     ))
 
-    # 49 条径向线合并为 1 个 trace（点数保持 360，视觉完全一致）
     radial_r, radial_theta = [], []
     for a in angles:
         radial_r += [0, 10, None]
         radial_theta += [a, a, None]
     fig.add_trace(go.Scatterpolar(
         r=radial_r, theta=radial_theta, mode='lines',
-        line=dict(color='rgba(255, 255, 255, 0.45)', width=0.8), hoverinfo='none', showlegend=False
+        line=dict(color='rgba(255, 255, 255, 0.5)', width=0.8),
+        hoverinfo='none', showlegend=False
     ))
 
-    # 4 个内部圆圈合并为 1 个 trace（点数保持 360，视觉完全一致）
     ring_r, ring_theta = [], []
     for r_circle in [2, 4, 6, 8]:
         ring_r += [r_circle] * 360 + [None]
         ring_theta += theta_circle + [None]
     fig.add_trace(go.Scatterpolar(
         r=ring_r, theta=ring_theta, mode='lines',
-        line=dict(color='rgba(255, 255, 255, 0.45)', width=0.8), hoverinfo='none', showlegend=False
+        line=dict(color='rgba(255, 255, 255, 0.5)', width=0.8),
+        hoverinfo='none', showlegend=False
     ))
 
-    # 外圈
     fig.add_trace(go.Scatterpolar(
-        r=[10] * 360, theta=theta_circle, mode='lines', 
-        line=dict(color='rgba(255, 255, 255, 0.8)', width=1.2), hoverinfo='none', showlegend=False
+        r=[10] * 360, theta=theta_circle, mode='lines',
+        line=dict(color='rgba(255, 255, 255, 0.85)', width=1.2),
+        hoverinfo='none', showlegend=False
     ))
 
-    dynamic_font_size = 13
-
-    title_text = (
-        f"<b>{player_name}</b><br>"
-        f"总分: {weighted_score_sum:.1f}<br>"
-        f"综合评级: {total_score_to_rank(weighted_score_sum)}"
-    )
+    if compact:
+        dynamic_font_size = 10
+        title_text = (
+            f"<b>{player_name}</b><br>"
+            f"<span style='font-size:13px;'>总分: {weighted_score_sum:.1f} | "
+            f"{total_score_to_rank(weighted_score_sum)}</span>"
+        )
+        margin = dict(l=115, r=115, t=65, b=55)
+        height = 760
+        title_size = 16
+    else:
+        dynamic_font_size = 13
+        title_text = (
+            f"<b>{player_name}</b><br>"
+            f"总分: {weighted_score_sum:.1f}<br>"
+            f"综合评级: {total_score_to_rank(weighted_score_sum)}"
+        )
+        margin = dict(l=220, r=220, t=100, b=100)
+        height = 1100
+        title_size = 18
 
     fig.update_layout(
         polar=dict(
             radialaxis=dict(visible=False, range=[0, 11.5]),
             angularaxis=dict(
-                tickmode='array', tickvals=angles, ticktext=tick_texts,       
-                tickfont=dict(size=dynamic_font_size, family="SimHei"), 
-                gridcolor="rgba(0,0,0,0)", 
-                linecolor="rgba(0,0,0,0)", 
-                ticks="",        
-                ticklen=0,       
-                rotation=90, 
+                tickmode='array', tickvals=angles, ticktext=tick_texts,
+                tickfont=dict(size=dynamic_font_size, family="SimHei"),
+                gridcolor="rgba(0,0,0,0)",
+                linecolor="rgba(0,0,0,0)",
+                ticks="",
+                ticklen=0,
+                rotation=90,
                 direction="clockwise"
             ),
             bgcolor="white"
         ),
         title=dict(
             text=title_text,
-            font=dict(size=18, family="SimHei", color="#333333"),
+            font=dict(size=title_size, family="SimHei", color="#333333"),
             x=0.02, y=0.98, xanchor="left", yanchor="top"
         ),
-        showlegend=False, 
-        margin=dict(l=220, r=220, t=100, b=100), 
-        height=1100, paper_bgcolor="white"
+        showlegend=False,
+        margin=margin,
+        height=height,
+        paper_bgcolor="white"
     )
-
     return fig
 
 
-# 缓存图 JSON，加入 _cache_version 保证修改评级逻辑后缓存能自动失效刷新
 @st.cache_data(show_spinner=False, max_entries=8)
-def _cached_radar_json(player_name, abilities_tuple, rank_tuple, score_tuple,
-                       weighted_score_sum, weighted_max_sum, weighted_avg_score,
-                       fill_color, edge_color, _cache_version="v2"):
+def _cached_radar_json(
+    player_name, abilities_tuple, rank_tuple, score_tuple,
+    weighted_score_sum, weighted_max_sum, weighted_avg_score,
+    fill_color, edge_color, compact=False, _cache_version="v3"
+):
     fig = player_radar_plotly(
         player_name,
         list(abilities_tuple),
@@ -549,12 +619,13 @@ def _cached_radar_json(player_name, abilities_tuple, rank_tuple, score_tuple,
         weighted_max_sum,
         weighted_avg_score,
         fill_color,
-        edge_color
+        edge_color,
+        compact=compact
     )
     return fig.to_plotly_json()
 
 
-def render_result(data):
+def render_radar_only(data, compact=False):
     fig_json = _cached_radar_json(
         data["player_name"],
         tuple(data["abilities"]),
@@ -563,19 +634,24 @@ def render_result(data):
         float(data["weighted_score_sum"]),
         float(data["weighted_max_sum"]),
         float(data["weighted_avg_score"]),
-        str(data["fill_color"]),
-        str(data["edge_color"]),
-        _cache_version="v2"  # 强制刷新缓存的关键
+        str(data.get("fill_color", "#e02020")),
+        str(data.get("edge_color", "#d4af37")),
+        compact=compact,
+        _cache_version="v3"
     )
-    
     chart_config = {
         'displayModeBar': True,
-        'modeBarButtonsToRemove': ['zoom2d', 'pan2d', 'select2d', 'lasso2d', 'zoomIn2d', 'zoomOut2d', 'autoScale2d', 'resetScale2d'],
+        'modeBarButtonsToRemove': [
+            'zoom2d', 'pan2d', 'select2d', 'lasso2d',
+            'zoomIn2d', 'zoomOut2d', 'autoScale2d', 'resetScale2d'
+        ],
         'displaylogo': False
     }
-    
     st.plotly_chart(fig_json, use_container_width=True, config=chart_config)
-    
+
+
+def render_result(data):
+    render_radar_only(data, compact=False)
     st.markdown(f"""
     <div style='text-align: center; font-size: 18px; margin-top: -20px; margin-bottom: 20px;'>
         <span style='color: #666;'>总分：</span><b>{data['weighted_score_sum']:.1f}</b> <span style='color: #999;'>/ {data['weighted_max_sum']:.1f}</span>
@@ -585,19 +661,305 @@ def render_result(data):
         <span style='color: #666;'>综合评级：</span><b style='font-size: 20px;'>{total_score_to_rank(data['weighted_score_sum'])}</b>
     </div>
     """, unsafe_allow_html=True)
-    
+
     df_to_show = data['df_display']
     if isinstance(df_to_show, list):
         df_to_show = pd.DataFrame(df_to_show)
-        
     st.dataframe(df_to_show, width="stretch", hide_index=True)
     return df_to_show
+
+
+# ==========================================
+# 6.5 展示模式渲染：标签 + 球员卡面 + 故事
+# ==========================================
+def render_tags_bar(cp):
+    tags = cp.get("tags", [])
+    if not tags:
+        return
+    pills = []
+    for t in tags:
+        cat = html.escape(str(t.get("category", "特点")))
+        txt = html.escape(str(t.get("text", "")))
+        rk = str(t.get("rank", "A"))
+        color = RANK_COLOR_MAP.get(rk, "#ff8529")
+        pills.append(f"""
+        <div style="
+            display:inline-flex; align-items:center; gap:6px;
+            margin:4px 8px 4px 0; padding:5px 12px; border-radius:999px;
+            background:linear-gradient(135deg, rgba(20,20,20,0.92), rgba(45,45,45,0.88));
+            border:1.5px solid {color};
+            box-shadow:0 0 10px {hex_to_rgba(color, 0.45)};
+            color:#fff; font-size:13px; font-weight:600;
+        ">
+            <span style="
+                background:{color}; color:#111; font-size:11px;
+                padding:1px 6px; border-radius:999px; font-weight:800;
+            ">{cat}</span>
+            <span>{txt}</span>
+            <span style="color:{color}; font-weight:800;">({rk})</span>
+        </div>
+        """)
+    st.markdown(
+        f"""<div style="display:flex; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+        {''.join(pills)}
+        </div>""",
+        unsafe_allow_html=True
+    )
+
+
+def render_player_card_html(data, cp):
+    player_name = html.escape(data.get("player_name", "未命名球员"))
+    eng_name = html.escape(cp.get("english_name", "") or data.get("player_name", ""))
+    subtitle = html.escape(cp.get("subtitle", ""))
+    season = html.escape(str(cp.get("season", "")))
+    tier = html.escape(str(cp.get("card_tier", "超殿堂")))
+    card_num = html.escape(str(cp.get("card_number", "10")))
+    pos_text = html.escape(str(cp.get("position_text", "RW / F9")))
+    pa_text = html.escape(str(cp.get("pa_text", "PA")))
+    story = html.escape(str(cp.get("story", ""))).replace("\n", "<br>")
+    photo_url = cp.get("photo_url", "")
+    club_badge = cp.get("club_badge_url", "")
+    nation_badge = cp.get("nation_badge_url", "")
+    score_sum = data.get("weighted_score_sum", 0)
+    overall_rank = total_score_to_rank(score_sum)
+
+    if photo_url:
+        photo_html = f"""
+        <div style="
+            height: 300px;
+            background-image: url('{photo_url}');
+            background-size: cover;
+            background-position: center 18%;
+            border-bottom: 2px solid #d4af37;
+        "></div>
+        """
+    else:
+        photo_html = """
+        <div style="
+            height: 260px;
+            background: radial-gradient(circle at 50% 35%, #5a1010 0%, #220808 65%, #0f0404 100%);
+            display:flex; align-items:center; justify-content:center;
+            border-bottom: 2px solid #d4af37;
+            color: rgba(255,215,120,0.35);
+            font-size: 42px; font-weight: 900; letter-spacing: 4px;
+        ">经典照片位</div>
+        """
+
+    club_badge_html = (
+        f"<img src='{club_badge}' style='height:44px;width:44px;object-fit:contain;'/>"
+        if club_badge else
+        "<span style='font-size:12px;color:#d4af37;'>俱乐部队徽</span>"
+    )
+    nation_badge_html = (
+        f"<img src='{nation_badge}' style='height:36px;width:44px;object-fit:contain;border-radius:3px;'/>"
+        if nation_badge else
+        "<span style='font-size:12px;color:#7fc8ff;'>国家队队徽</span>"
+    )
+
+    card_html = f"""
+    <div style="
+        background: linear-gradient(160deg, #2b0505 0%, #4a0b0b 45%, #1a0303 100%);
+        border: 2.5px solid #d4af37;
+        border-radius: 16px;
+        box-shadow: 0 0 22px rgba(212,175,55,0.32), inset 0 0 18px rgba(0,0,0,0.75);
+        overflow: hidden;
+        color: #fff;
+        font-family: 'SimHei', sans-serif;
+        margin-bottom: 16px;
+    ">
+        <div style="
+            display:flex; justify-content:space-between; align-items:center;
+            padding: 10px 14px;
+            background: linear-gradient(90deg, rgba(212,175,55,0.22), rgba(120,20,20,0.45));
+            border-bottom: 1px solid rgba(212,175,55,0.55);
+        ">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span style="
+                    background:#b31212; color:#ffd86b; border:1px solid #ffd86b;
+                    padding:2px 8px; border-radius:6px; font-size:12px; font-weight:800;
+                ">{tier}</span>
+                <span style="color:#ffd86b; font-size:13px; font-weight:700;">{season}</span>
+            </div>
+            <div style="font-size:30px; font-weight:900; color:#ffd86b; text-shadow:0 2px 6px #000;">
+                {card_num}
+            </div>
+        </div>
+
+        {photo_html}
+
+        <div style="padding: 14px 16px 16px 16px;">
+            <div style="color:#ffd86b; font-size:18px; font-weight:900; letter-spacing:1px;">
+                {eng_name}
+            </div>
+            <div style="color:#ffe39a; font-size:15px; font-weight:800; margin-top:2px;">
+                {player_name}
+            </div>
+            <div style="color:#ffb347; font-size:13px; margin-top:3px; font-weight:700;">
+                {subtitle}
+            </div>
+
+            <div style="
+                display:flex; align-items:center; justify-content:space-between;
+                margin: 12px 0; padding: 8px 10px;
+                background: rgba(0,0,0,0.35);
+                border: 1px solid rgba(212,175,55,0.4);
+                border-radius: 10px;
+            ">
+                <div style="display:flex; align-items:center; gap:8px;">
+                    {nation_badge_html}
+                    <span style="color:#ffd86b; font-weight:800; font-size:13px;">{pa_text}</span>
+                    <span style="color:#fff; font-weight:700; font-size:14px;">{pos_text}</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="color:#ffb347; font-size:12px;">{overall_rank} · {score_sum:.1f}</span>
+                    {club_badge_html}
+                </div>
+            </div>
+
+            <div style="
+                font-size: 13.5px; line-height: 1.65; color: #f3e7d3;
+                background: rgba(0,0,0,0.32);
+                padding: 10px 12px; border-radius: 8px;
+                border-left: 3px solid #d4af37;
+            ">
+                {story}
+            </div>
+
+            <div style="
+                text-align:center; margin-top:14px; padding-top:8px;
+                border-top: 1px solid rgba(212,175,55,0.35);
+                color: rgba(255,216,107,0.65); font-size:11px; letter-spacing:2px;
+            ">
+                FOOTBALL PLAYER
+            </div>
+        </div>
+    </div>
+    """
+    st.markdown(card_html, unsafe_allow_html=True)
+
+
+def render_display_mode(data):
+    cp = ensure_card_profile(data)
+    # 顶部标签区
+    render_tags_bar(cp)
+
+    left_col, right_col = st.columns([1.05, 1.0], gap="large")
+    with left_col:
+        render_player_card_html(data, cp)
+
+        with st.expander("🎨 编辑展示卡面信息（标签/队徽/照片/故事）", expanded=False):
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                cp["season"] = st.text_input("赛季/年份", value=cp.get("season", "2014-15"), key="cp_season")
+                cp["card_tier"] = st.text_input("卡面等级", value=cp.get("card_tier", "超殿堂"), key="cp_tier")
+                cp["card_number"] = st.text_input("卡面号码", value=str(cp.get("card_number", "10")), key="cp_num")
+            with c2:
+                cp["english_name"] = st.text_input("英文名/外文名", value=cp.get("english_name", ""), key="cp_eng")
+                cp["subtitle"] = st.text_input("副标题/称号", value=cp.get("subtitle", ""), key="cp_sub")
+                cp["position_text"] = st.text_input("位置/角色", value=cp.get("position_text", "RW / F9"), key="cp_pos")
+            with c3:
+                cp["pa_text"] = st.text_input("PA标识", value=cp.get("pa_text", "PA"), key="cp_pa")
+                cp["club_name"] = st.text_input("俱乐部名称", value=cp.get("club_name", ""), key="cp_club")
+                cp["nation_name"] = st.text_input("国家队名称", value=cp.get("nation_name", ""), key="cp_nat")
+
+            st.markdown("##### 1) 标签管理（分类 + 文本 + 评级色系）")
+            tags_df = pd.DataFrame(cp.get("tags", []))
+            if tags_df.empty:
+                tags_df = pd.DataFrame([{"category": "极特殊", "text": "历史极境", "rank": "X"}])
+            else:
+                for col_name in ["category", "text", "rank"]:
+                    if col_name not in tags_df.columns:
+                        tags_df[col_name] = ""
+
+            edited_tags = st.data_editor(
+                tags_df[["category", "text", "rank"]],
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                key="tags_editor",
+                column_config={
+                    "category": st.column_config.SelectboxColumn("分类", options=TAG_CATEGORIES, required=True),
+                    "text": st.column_config.TextColumn("标签文本"),
+                    "rank": st.column_config.SelectboxColumn("评级色系", options=RANK_OPTIONS, required=True),
+                }
+            )
+            cp["tags"] = edited_tags.to_dict(orient="records")
+
+            st.markdown("##### 2) 照片与队徽（支持 URL 或本地上传）")
+            st.caption("若同时填写 URL 和上传文件，优先使用上传的文件。")
+            u1, u2, u3 = st.columns(3)
+            with u1:
+                photo_url_in = st.text_input("经典照片 URL", value=cp.get("photo_url", "") if not cp.get("photo_url", "").startswith("data:") else "", key="cp_photo_url")
+                photo_file = st.file_uploader("或上传经典照片", type=["png", "jpg", "jpeg", "webp"], key="cp_photo_file")
+                if photo_file is not None:
+                    cp["photo_url"] = file_to_data_uri(photo_file)
+                elif photo_url_in.strip():
+                    cp["photo_url"] = photo_url_in.strip()
+            with u2:
+                club_url_in = st.text_input("俱乐部队徽 URL", value=cp.get("club_badge_url", "") if not cp.get("club_badge_url", "").startswith("data:") else "", key="cp_club_url")
+                club_file = st.file_uploader("或上传俱乐部队徽", type=["png", "jpg", "jpeg", "webp"], key="cp_club_file")
+                if club_file is not None:
+                    cp["club_badge_url"] = file_to_data_uri(club_file)
+                elif club_url_in.strip():
+                    cp["club_badge_url"] = club_url_in.strip()
+            with u3:
+                nation_url_in = st.text_input("国家队队徽/国旗 URL", value=cp.get("nation_badge_url", "") if not cp.get("nation_badge_url", "").startswith("data:") else "", key="cp_nation_url")
+                nation_file = st.file_uploader("或上传国家队队徽", type=["png", "jpg", "jpeg", "webp"], key="cp_nation_file")
+                if nation_file is not None:
+                    cp["nation_badge_url"] = file_to_data_uri(nation_file)
+                elif nation_url_in.strip():
+                    cp["nation_badge_url"] = nation_url_in.strip()
+
+            st.markdown("##### 3) 球员介绍与故事")
+            cp["story"] = st.text_area("故事/介绍文案", value=cp.get("story", ""), height=130, key="cp_story")
+
+            if st.button("✅ 应用并更新展示卡面", type="primary", use_container_width=True):
+                data["card_profile"] = cp
+                if st.session_state.get("view_record") is not None:
+                    st.session_state.view_record["card_profile"] = cp
+                if st.session_state.get("current_data") is not None:
+                    st.session_state.current_data["card_profile"] = cp
+                st.success("展示卡面信息已更新！如需永久保存，请点击下方保存到云端。")
+                st.rerun()
+
+    with right_col:
+        st.markdown("#### 📊 能力雷达图")
+        render_radar_only(data, compact=True)
+        st.markdown(f"""
+        <div style='text-align: center; font-size: 15px; margin-top: -10px;'>
+            <span style='color: #666;'>总分：</span><b>{data['weighted_score_sum']:.1f}</b> / {data['weighted_max_sum']:.1f}
+            &nbsp;|&nbsp;
+            <span style='color: #666;'>加权均分：</span><b>{data['weighted_avg_score']:.2f}</b> / 11.0
+            &nbsp;|&nbsp;
+            <span style='color: #666;'>综合：</span><b>{total_score_to_rank(data['weighted_score_sum'])}</b>
+        </div>
+        """, unsafe_allow_html=True)
+
 
 # ==========================================
 # 7. 网页 UI 界面与交互
 # ==========================================
 st.set_page_config(page_title="足球球员评分看板", layout="wide")
 st.title("⚽ 足球球员评分看板")
+
+# 一键切换模式
+mode_col1, mode_col2, _ = st.columns([1.4, 1.4, 5])
+with mode_col1:
+    if st.button(
+        "📋 评分模式",
+        type="primary" if st.session_state.view_mode == "评分模式" else "secondary",
+        use_container_width=True
+    ):
+        st.session_state.view_mode = "评分模式"
+        st.rerun()
+with mode_col2:
+    if st.button(
+        "🖼️ 展示模式",
+        type="primary" if st.session_state.view_mode == "展示模式" else "secondary",
+        use_container_width=True
+    ):
+        st.session_state.view_mode = "展示模式"
+        st.rerun()
 
 with st.expander("📖 点击查看：看板使用总说明", expanded=False):
     st.markdown("""
@@ -606,7 +968,7 @@ with st.expander("📖 点击查看：看板使用总说明", expanded=False):
     3. **分值与评级**：分值范围为0-11，评级范围为H-X，其中雷达图的白色基准线为 10 分，若某维度达到 10.5 (S+) 或 11 (X)，图形将会**超出边缘**。
     4. **位置权重预设**：左侧边栏新增了一键载入不同位置权重预设的功能，可大幅节省您的调参时间。
     5. **云端记录**：数据已接入云端数据库并开启**账号隔离**。注册登录后，历史记录将永久保存且不同账号互相独立。
-    6. **维度排版**：雷达图外围维度严格按照“传球-触球-球商-射门-争顶-进攻-防守-身体-特质”的顺序从正上方顺时针排布。
+    6. **双模式切换**：顶部可一键切换「评分模式」与「展示模式」。展示模式下左侧为球员卡面（支持顶部彩色分类标签、经典照片、俱乐部/国家队队徽、介绍故事），右侧保留雷达图；标签评级色系与维度评级（X/S/A等）完全一致。
     7. **综合评级说明**：最终的综合评级基于**最终总分**（基础分 + 长板奖励分 + 豁免分），与单个维度的 H–X 评级是两套独立体系。
     """)
 
@@ -622,7 +984,10 @@ with st.sidebar:
     
     if st.button("🔄 一键重置打分", use_container_width=True):
         for key in list(st.session_state.keys()):
-            if key not in ["history_data", "db_loaded", "sb_session", "weight_editor_version", "view_record", "delete_confirm_id", "clear_all_confirm"]:
+            if key not in [
+                "history_data", "db_loaded", "sb_session", "weight_editor_version",
+                "view_record", "delete_confirm_id", "clear_all_confirm", "view_mode"
+            ]:
                 del st.session_state[key]
         st.session_state.ability_text = "\n".join(DEFAULT_ABILITIES)
         st.session_state.selected_pos_name = None
@@ -631,21 +996,29 @@ with st.sidebar:
     st.markdown("---")
     
     with st.expander("1. 管理评价维度", expanded=False):
-        new_ability_text = st.text_area("维度列表 (一行一个)", value=st.session_state.get('ability_text', "\n".join(DEFAULT_ABILITIES)), height=250)
+        new_ability_text = st.text_area(
+            "维度列表 (一行一个)",
+            value=st.session_state.get('ability_text', "\n".join(DEFAULT_ABILITIES)),
+            height=250
+        )
         if new_ability_text != st.session_state.get('ability_text', ""):
             st.session_state.ability_text = new_ability_text
             st.rerun()
             
-    current_abilities = [line.strip() for line in st.session_state.get('ability_text', "\n".join(DEFAULT_ABILITIES)).split('\n') if line.strip()]
+    current_abilities = [
+        line.strip()
+        for line in st.session_state.get('ability_text', "\n".join(DEFAULT_ABILITIES)).split('\n')
+        if line.strip()
+    ]
     
     if len(current_abilities) < 3:
         st.error("⚠️ 评价维度不能少于 3 项！")
         st.stop()
     
-    with st.expander("2. 维度权重设置", expanded=True):
+    with st.expander("2. 维度权重设置", expanded=(st.session_state.view_mode == "评分模式")):
         st.caption("点击下方位置，一键载入标准权重：")
         pos_names = list(POSITION_PRESETS.keys())
-        col_btns = st.columns(2) 
+        col_btns = st.columns(2)
         for i, pos in enumerate(pos_names):
             with col_btns[i % 2]:
                 if st.button(pos, key=f"btn_{pos}", use_container_width=True):
@@ -728,7 +1101,6 @@ with st.sidebar:
         if not st.session_state.history_data:
             st.info("暂无历史记录。")
         else:
-            # ===== 一键清空：确认提示 =====
             if st.session_state.get("clear_all_confirm", False):
                 st.warning("⚠️ 您确定要一键清空所有球员历史记录吗？此操作不可恢复！")
                 cc1, cc2 = st.columns(2)
@@ -750,11 +1122,9 @@ with st.sidebar:
                     st.session_state.clear_all_confirm = True
                     st.rerun()
 
-            # ===== 单条记录列表 =====
             for idx, record in enumerate(reversed(st.session_state.history_data)):
                 real_idx = len(st.session_state.history_data) - 1 - idx
 
-                # 如果当前记录正处于“待确认删除”状态，显示确认提示
                 if st.session_state.get("delete_confirm_id") == record["id"]:
                     st.warning(f"⚠️ 您确定要删除球员 **{record['player_name']}** 的历史记录吗？")
                     dc1, dc2 = st.columns(2)
@@ -775,10 +1145,10 @@ with st.sidebar:
                             st.session_state.delete_confirm_id = None
                             st.rerun()
                 else:
-                    # 正常显示：加载 + 删除按钮
                     col_load, col_del = st.columns([5, 1])
                     with col_load:
                         if st.button(f"👤 {record['player_name']}", key=f"load_{idx}", use_container_width=True):
+                            ensure_card_profile(record)
                             st.session_state.view_record = record
                             st.session_state.view_record_id = record["id"]
                             st.session_state.has_generated = True
@@ -786,8 +1156,8 @@ with st.sidebar:
                             for dim, sc in zip(record["abilities"], record["score_list"]):
                                 st.session_state[f"slider_{dim}"] = float(sc)
                             st.session_state.player_name_input = record["player_name"]
-                            st.session_state.edge_color_pick = record.get("edge_color", "#000000")
-                            st.session_state.fill_color_pick = record.get("fill_color", "#87CEEB")
+                            st.session_state.edge_color_pick = record.get("edge_color", "#d4af37")
+                            st.session_state.fill_color_pick = record.get("fill_color", "#e02020")
 
                             st.session_state.bulk_score_input = ", ".join(
                                 f"{float(sc):g}" for sc in record["score_list"]
@@ -795,7 +1165,6 @@ with st.sidebar:
                             st.rerun()
                     with col_del:
                         if st.button("❌", key=f"del_{idx}", help="删除此记录"):
-                            # 不直接删除，先进入待确认状态
                             st.session_state.delete_confirm_id = record["id"]
                             st.rerun()
 
@@ -807,151 +1176,201 @@ with col2:
 with col3:
     fill_color = st.color_picker("雷达图填充颜色", key="fill_color_pick")
 
-with st.expander("🚀 快速批量填充分值", expanded=False):
-    st.info(f"请粘贴或输入 **{len(current_abilities)}** 个数字（用逗号或空格隔开），系统将按当前维度的顺序依次填入。例如：`10.5, 11, 9.5, 7.0...`")
-    bulk_text = st.text_area("在此粘贴分值列表：", height=68, key="bulk_score_input")
-    if st.button("一键填充", type="secondary"):
-        nums = re.findall(r'\d+\.?\d*', bulk_text)
-        if len(nums) == len(current_abilities):
-            for dim, num in zip(current_abilities, nums):
-                st.session_state[f"slider_{dim}"] = float(num)
-            st.success("填充成功！请检查下方滑块或点击生成。")
-            st.rerun()
-        else:
-            st.error(f"提取到了 {len(nums)} 个数字，但当前维度有 {len(current_abilities)} 个，请检查数量是否一致。")
+# ==========================================
+# 8. 评分模式表单（仅评分模式显示，避免展示模式过于拥挤）
+# ==========================================
+if st.session_state.view_mode == "评分模式":
+    with st.expander("🚀 快速批量填充分值", expanded=False):
+        st.info(f"请粘贴或输入 **{len(current_abilities)}** 个数字（用逗号或空格隔开），系统将按当前维度的顺序依次填入。例如：`10.5, 11, 9.5, 7.0...`")
+        bulk_text = st.text_area("在此粘贴分值列表：", height=68, key="bulk_score_input")
+        if st.button("一键填充", type="secondary"):
+            nums = re.findall(r'\d+\.?\d*', bulk_text)
+            if len(nums) == len(current_abilities):
+                for dim, num in zip(current_abilities, nums):
+                    st.session_state[f"slider_{dim}"] = float(num)
+                st.success("填充成功！请检查下方滑块或点击生成。")
+                st.rerun()
+            else:
+                st.error(f"提取到了 {len(nums)} 个数字，但当前维度有 {len(current_abilities)} 个，请检查数量是否一致。")
 
-with st.form("rating_form"):
-    st.subheader("能力打分")
-    scores = {}
-    
-    for dim in current_abilities:
-        if f"slider_{dim}" not in st.session_state:
-            st.session_state[f"slider_{dim}"] = 7.0
-
-    cols = st.columns(3) 
-    for i, dim in enumerate(current_abilities):
-        with cols[i % 3]:
-            ref_name = ref_dict.get(dim, "").strip()
-            display_label = f"{dim} (参考: {ref_name})" if ref_name else dim
-            scores[dim] = st.slider(display_label, 0.0, 11.0, key=f"slider_{dim}")
-
-    submitted = st.form_submit_button("生成雷达图与评级", type="primary", width="stretch")
-
-if submitted:
-    score_list = [scores[dim] for dim in current_abilities]
-    rank_list = [score_to_rank(s) for s in score_list]
-    
-    total_weight = sum(weight_dict.values())
-    if total_weight == 0: total_weight = 1 
+    with st.form("rating_form"):
+        st.subheader("能力打分")
+        scores = {}
         
-    # 1. 基本分
-    base_score = sum(sc * weight_dict.get(dim, 1.0) for dim, sc in zip(current_abilities, score_list))
-    weighted_max_sum = sum(11.0 * weight_dict.get(dim, 1.0) for dim in current_abilities)
-    weighted_avg_score = base_score / total_weight
-    
-    # 2. 长板溢出奖励分
-    bonus_score = 0.0
-    for dim, sc in zip(current_abilities, score_list):
-        w = weight_dict.get(dim, 1.0)
-        if sc >= 10.5:
-            bonus_score += (sc - 10) * 1.6 * w
+        for dim in current_abilities:
+            if f"slider_{dim}" not in st.session_state:
+                st.session_state[f"slider_{dim}"] = 7.0
+
+        cols = st.columns(3)
+        for i, dim in enumerate(current_abilities):
+            with cols[i % 3]:
+                ref_name = ref_dict.get(dim, "").strip()
+                display_label = f"{dim} (参考: {ref_name})" if ref_name else dim
+                scores[dim] = st.slider(display_label, 0.0, 11.0, key=f"slider_{dim}")
+
+        submitted = st.form_submit_button("生成雷达图与评级", type="primary", width="stretch")
+
+    if submitted:
+        score_list = [scores[dim] for dim in current_abilities]
+        rank_list = [score_to_rank(s) for s in score_list]
+        
+        total_weight = sum(weight_dict.values())
+        if total_weight == 0:
+            total_weight = 1 
             
-    # 3. 豁免分
-    exemption_score = 0.0
-    group_s_plus_count = {}
-    for group in ABILITY_GROUPS:
-        group_key = tuple(group)
-        count = 0
-        for dim in group:
-            if dim in current_abilities:
-                idx = current_abilities.index(dim)
-                if score_list[idx] >= 10.5:
-                    count += 1
-        group_s_plus_count[group_key] = count
-
-    for dim, sc in zip(current_abilities, score_list):
-        w = weight_dict.get(dim, 1.0)
-        belongs_to = None
-        for group in ABILITY_GROUPS:
-            if dim in group:
-                belongs_to = tuple(group)
-                break
+        base_score = sum(sc * weight_dict.get(dim, 1.0) for dim, sc in zip(current_abilities, score_list))
+        weighted_max_sum = sum(11.0 * weight_dict.get(dim, 1.0) for dim in current_abilities)
+        weighted_avg_score = base_score / total_weight
         
-        if belongs_to and w < 1.4 and sc < 7:
-            if group_s_plus_count.get(belongs_to, 0) >= 2:
-                exemption_score += (10 - sc) * 0.5 * w
+        bonus_score = 0.0
+        for dim, sc in zip(current_abilities, score_list):
+            w = weight_dict.get(dim, 1.0)
+            if sc >= 10.5:
+                bonus_score += (sc - 10) * 1.6 * w
+                
+        exemption_score = 0.0
+        group_s_plus_count = {}
+        for group in ABILITY_GROUPS:
+            group_key = tuple(group)
+            count = 0
+            for dim in group:
+                if dim in current_abilities:
+                    idx = current_abilities.index(dim)
+                    if score_list[idx] >= 10.5:
+                        count += 1
+            group_s_plus_count[group_key] = count
 
-    # 最终总分 = 基本分 + 奖励分 + 豁免分
-    final_total_score = base_score + bonus_score + exemption_score
-    
-    display_data = []
-    for dim, score, rank in zip(current_abilities, score_list, rank_list):
-        ref_player = ref_dict.get(dim, "")
-        ref_text = f"👉 {ref_player}" if ref_player.strip() else ""
-        display_data.append({"维度": dim, "分值": score, "评级": rank, "权重": weight_dict.get(dim, 1.0), "参考对象": ref_text})
-    
-    current_data = {
-        "player_name": player_name,
-        "abilities": current_abilities,
-        "rank_list": rank_list,
-        "score_list": score_list,
-        "fill_color": fill_color,
-        "edge_color": edge_color,
-        "weighted_score_sum": final_total_score,
-        "weighted_max_sum": weighted_max_sum,
-        "weighted_avg_score": weighted_avg_score,
-        "df_display": pd.DataFrame(display_data)
-    }
-    
-    st.session_state.current_data = current_data
-    st.session_state.has_generated = True
-    st.session_state.view_record = None
-    st.session_state.view_record_id = None
-    st.rerun()
+        for dim, sc in zip(current_abilities, score_list):
+            w = weight_dict.get(dim, 1.0)
+            belongs_to = None
+            for group in ABILITY_GROUPS:
+                if dim in group:
+                    belongs_to = tuple(group)
+                    break
+            
+            if belongs_to and w < 1.4 and sc < 7:
+                if group_s_plus_count.get(belongs_to, 0) >= 2:
+                    exemption_score += (10 - sc) * 0.5 * w
 
+        final_total_score = base_score + bonus_score + exemption_score
+        
+        display_data = []
+        for dim, score, rank in zip(current_abilities, score_list, rank_list):
+            ref_player = ref_dict.get(dim, "")
+            ref_text = f"👉 {ref_player}" if ref_player.strip() else ""
+            display_data.append({
+                "维度": dim, "分值": score, "评级": rank,
+                "权重": weight_dict.get(dim, 1.0), "参考对象": ref_text
+            })
+        
+        old_cp = get_default_card_profile(player_name)
+        if st.session_state.get("current_data") and st.session_state.current_data.get("player_name") == player_name:
+            old_cp = ensure_card_profile(st.session_state.current_data)
+
+        current_data = {
+            "player_name": player_name,
+            "abilities": current_abilities,
+            "rank_list": rank_list,
+            "score_list": score_list,
+            "fill_color": fill_color,
+            "edge_color": edge_color,
+            "weighted_score_sum": final_total_score,
+            "weighted_max_sum": weighted_max_sum,
+            "weighted_avg_score": weighted_avg_score,
+            "df_display": pd.DataFrame(display_data),
+            "card_profile": old_cp
+        }
+        
+        st.session_state.current_data = current_data
+        st.session_state.has_generated = True
+        st.session_state.view_record = None
+        st.session_state.view_record_id = None
+        st.rerun()
+
+# ==========================================
+# 9. 结果展示区域（按模式分流）
+# ==========================================
 if st.session_state.get("has_generated", False):
     st.markdown("---")
-    
+
     if "save_msg" in st.session_state:
         st.success(st.session_state.save_msg)
         del st.session_state.save_msg
 
     if st.session_state.get("view_record"):
         data_to_show = st.session_state.view_record
-        df_display = render_result(data_to_show)
-        st.info(f"📂 正在查看历史记录：{data_to_show['player_name']} (保存于 {data_to_show['timestamp']})")
-    else:
+        ensure_card_profile(data_to_show)
+        is_history_view = True
+        hist_timestamp = data_to_show.get("timestamp", "")
+    elif st.session_state.get("current_data"):
         data_to_show = st.session_state.current_data
-        df_display = render_result(data_to_show)
-        
-        col_a, col_b = st.columns([1, 4])
-        with col_a:
-            if st.button("💾 保存当前球员", type="primary"):
-                record_to_save = {
-                    "player_name": data_to_show["player_name"],
-                    "abilities": data_to_show["abilities"],
-                    "rank_list": data_to_show["rank_list"],
-                    "score_list": data_to_show["score_list"],
-                    "fill_color": data_to_show["fill_color"],
-                    "edge_color": data_to_show["edge_color"],
-                    "weighted_score_sum": data_to_show["weighted_score_sum"],
-                    "weighted_max_sum": data_to_show["weighted_max_sum"],
-                    "weighted_avg_score": data_to_show["weighted_avg_score"],
-                    "df_display": data_to_show["df_display"].to_dict(orient="records")
-                }
-                
-                if save_history_to_db(record_to_save):
-                    st.session_state.history_data = load_history_from_db()
-                    st.session_state.save_msg = "✅ 已保存到云端数据库！"
-                    st.rerun() 
-    
-    st.markdown("### 📥 导出数据表")
-    csv_bytes = df_display.to_csv(index=False).encode('utf-8-sig')
-    
-    st.download_button(
-        label="📊 下载评分数据 (CSV)",
-        data=csv_bytes,
-        file_name=f"{data_to_show['player_name']}_评分数据.csv",
-        mime="text/csv",
-        use_container_width=False
-    )
+        ensure_card_profile(data_to_show)
+        is_history_view = False
+        hist_timestamp = ""
+    else:
+        data_to_show = None
+
+    if data_to_show is not None:
+        if st.session_state.view_mode == "评分模式":
+            df_display = render_result(data_to_show)
+            if is_history_view:
+                st.info(f"📂 正在查看历史记录：{data_to_show['player_name']} (保存于 {hist_timestamp})")
+            else:
+                col_a, col_b = st.columns([1, 4])
+                with col_a:
+                    if st.button("💾 保存当前球员", type="primary"):
+                        record_to_save = {
+                            "player_name": data_to_show["player_name"],
+                            "abilities": data_to_show["abilities"],
+                            "rank_list": data_to_show["rank_list"],
+                            "score_list": data_to_show["score_list"],
+                            "fill_color": data_to_show["fill_color"],
+                            "edge_color": data_to_show["edge_color"],
+                            "weighted_score_sum": data_to_show["weighted_score_sum"],
+                            "weighted_max_sum": data_to_show["weighted_max_sum"],
+                            "weighted_avg_score": data_to_show["weighted_avg_score"],
+                            "df_display": data_to_show["df_display"].to_dict(orient="records"),
+                            "card_profile": ensure_card_profile(data_to_show)
+                        }
+                        if save_history_to_db(record_to_save):
+                            st.session_state.history_data = load_history_from_db()
+                            st.session_state.save_msg = "✅ 已保存到云端数据库！"
+                            st.rerun()
+        else:
+            # 展示模式
+            render_display_mode(data_to_show)
+            if is_history_view:
+                st.info(f"📂 正在查看历史记录：{data_to_show['player_name']} (保存于 {hist_timestamp})")
+            save_col1, save_col2 = st.columns([1.2, 4])
+            with save_col1:
+                if st.button("💾 保存/更新到云端", type="primary", use_container_width=True):
+                    record_to_save = {
+                        "player_name": data_to_show["player_name"],
+                        "abilities": data_to_show["abilities"],
+                        "rank_list": data_to_show["rank_list"],
+                        "score_list": data_to_show["score_list"],
+                        "fill_color": data_to_show["fill_color"],
+                        "edge_color": data_to_show["edge_color"],
+                        "weighted_score_sum": data_to_show["weighted_score_sum"],
+                        "weighted_max_sum": data_to_show["weighted_max_sum"],
+                        "weighted_avg_score": data_to_show["weighted_avg_score"],
+                        "df_display": data_to_show["df_display"].to_dict(orient="records") if isinstance(data_to_show["df_display"], pd.DataFrame) else data_to_show["df_display"],
+                        "card_profile": ensure_card_profile(data_to_show)
+                    }
+                    if save_history_to_db(record_to_save):
+                        st.session_state.history_data = load_history_from_db()
+                        st.session_state.save_msg = "✅ 展示卡面与评分已保存到云端数据库！"
+                        st.rerun()
+
+        st.markdown("### 📥 导出数据表")
+        df_export = data_to_show["df_display"]
+        if isinstance(df_export, list):
+            df_export = pd.DataFrame(df_export)
+        csv_bytes = df_export.to_csv(index=False).encode('utf-8-sig')
+        st.download_button(
+            label="📊 下载评分数据 (CSV)",
+            data=csv_bytes,
+            file_name=f"{data_to_show['player_name']}_评分数据.csv",
+            mime="text/csv",
+            use_container_width=False
+        )
