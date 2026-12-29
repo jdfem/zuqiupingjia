@@ -62,7 +62,6 @@ def total_score_to_rank(total_score):
     else: return "职业"
 
 def compact_html(html_str: str) -> str:
-    """去掉换行和首尾缩进，避免 Streamlit 把 HTML 识别为 Markdown 代码块"""
     return " ".join(line.strip() for line in str(html_str).splitlines() if line.strip())
 
 def hex_to_rgba(hex_color, alpha=0.7):
@@ -84,7 +83,7 @@ def file_to_data_uri(uploaded_file):
 
 def get_default_card_profile(player_name="", position_text=""):
     return {
-        "_schema_v": 2,
+        "_schema_v": 3,
         "season": "",
         "card_number": "",
         "english_name": "",
@@ -93,14 +92,9 @@ def get_default_card_profile(player_name="", position_text=""):
         "pa_text": "PA",
         "club_name": "",
         "nation_name": "",
-        "tags": [
-            {"category": "极特殊", "text": "历史极境", "rank": "X"},
-            {"category": "地位", "text": "球队灵魂", "rank": "S+"},
-            {"category": "特点", "text": "盘带推进", "rank": "S"},
-            {"category": "位置", "text": position_text or "位置待定", "rank": "A+"},
-        ],
-        "brief_intro": "在这里填写一句话简要介绍……",
-        "story": "在这里填写球员的经典比赛、生涯故事与介绍……",
+        "tags": [],  # 默认不塞占位标签，由使用者自定义；同类可多个
+        "brief_intro": "",
+        "story": "",
         "photo_url": "",
         "club_badge_url": "",
         "nation_badge_url": "",
@@ -115,7 +109,6 @@ def ensure_card_profile(data):
         data["card_profile"] = cp
     else:
         default_cp = get_default_card_profile(data.get("player_name", ""))
-        # 清理旧版自动写入的默认值（年份、号码、超殿堂等）
         if cp.get("_schema_v", 1) < 2:
             if cp.get("season") == "2014-15":
                 cp["season"] = ""
@@ -125,7 +118,14 @@ def ensure_card_profile(data):
                 cp["subtitle"] = ""
             if cp.get("position_text") == "RW / F9":
                 cp["position_text"] = ""
-            cp["_schema_v"] = 2
+        if cp.get("_schema_v", 1) < 3:
+            # 移除旧版自动生成的占位标签
+            if isinstance(cp.get("tags"), list):
+                cp["tags"] = [
+                    t for t in cp["tags"]
+                    if isinstance(t, dict) and str(t.get("text", "")).strip() not in ("", "位置待定")
+                ]
+        cp["_schema_v"] = 3
         for k, v in default_cp.items():
             if k == "tags" and k in cp and isinstance(cp[k], list):
                 continue
@@ -197,7 +197,7 @@ for group in ABILITY_GROUPS:
         DIM_TO_GROUP[dim] = tuple(group)
 
 # ==========================================
-# 4. 各位置权重预设库
+# 4. 各位置权重预设库（保持原样）
 # ==========================================
 POSITION_PRESETS = {
     "中后卫 (CB)": {
@@ -507,7 +507,7 @@ def player_radar_plotly(
 
     fig.add_trace(go.Scatterpolar(
         r=r_values, theta=theta_values, fill='toself', fillcolor=fill_rgba,
-        line=dict(color=edge_color, width=3 if compact else 2.5),
+        line=dict(color=edge_color, width=3.2 if compact else 2.5),
         text=hover_texts, hovertemplate="%{text}<extra></extra>", name=player_name
     ))
 
@@ -538,11 +538,11 @@ def player_radar_plotly(
     ))
 
     if compact:
-        # 展示模式：右下方大雷达图
-        dynamic_font_size = 11
-        margin = dict(l=85, r=85, t=45, b=25)
-        height = 880
-        polar_domain = dict(x=[0.11, 0.89], y=[0.10, 0.90])
+        # 展示模式：右下方大雷达图（放大尺寸）
+        dynamic_font_size = 12
+        margin = dict(l=65, r=65, t=20, b=20)
+        height = 900
+        polar_domain = dict(x=[0.06, 0.94], y=[0.06, 0.94])
         title_text = ""
     else:
         dynamic_font_size = 13
@@ -588,7 +588,7 @@ def player_radar_plotly(
 def _cached_radar_json(
     player_name, abilities_tuple, rank_tuple, score_tuple,
     weighted_score_sum, weighted_max_sum, weighted_avg_score,
-    fill_color, edge_color, compact=False, _cache_version="v4"
+    fill_color, edge_color, compact=False, _cache_version="v5"
 ):
     fig = player_radar_plotly(
         player_name,
@@ -617,7 +617,7 @@ def render_radar_only(data, compact=False):
         str(data.get("fill_color", "#e02020")),
         str(data.get("edge_color", "#d4af37")),
         compact=compact,
-        _cache_version="v4"
+        _cache_version="v5"
     )
     chart_config = {
         'displayModeBar': True,
@@ -632,7 +632,7 @@ def render_radar_only(data, compact=False):
 
 def render_result(data):
     render_radar_only(data, compact=False)
-    st.markdown(f"""
+    st.markdown(compact_html(f"""
     <div style='text-align: center; font-size: 18px; margin-top: -20px; margin-bottom: 20px;'>
         <span style='color: #666;'>总分：</span><b>{data['weighted_score_sum']:.1f}</b> <span style='color: #999;'>/ {data['weighted_max_sum']:.1f}</span>
         &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
@@ -640,7 +640,7 @@ def render_result(data):
         &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
         <span style='color: #666;'>综合评级：</span><b style='font-size: 20px;'>{total_score_to_rank(data['weighted_score_sum'])}</b>
     </div>
-    """, unsafe_allow_html=True)
+    """), unsafe_allow_html=True)
 
     df_to_show = data['df_display']
     if isinstance(df_to_show, list):
@@ -653,6 +653,7 @@ def render_result(data):
 # 6.5 展示模式组件
 # ==========================================
 def render_tags_bar(cp):
+    """展示模式标签：只显示输入内容，不显示分类说明；放大字号；同色系发光边框；支持同类多个"""
     tags = cp.get("tags", [])
     if not tags:
         return
@@ -660,28 +661,26 @@ def render_tags_bar(cp):
     for t in tags:
         if not isinstance(t, dict):
             continue
-        cat = html.escape(str(t.get("category", "特点")))
-        txt = html.escape(str(t.get("text", "")))
-        if not txt.strip():
+        txt = html.escape(str(t.get("text", "")).strip())
+        if not txt:
             continue
         rk = str(t.get("rank", "A"))
         color = RANK_COLOR_MAP.get(rk, "#ff8529")
         pill_html = f"""
-        <div style="display:inline-flex; align-items:center; gap:6px; margin:4px 8px 4px 0; padding:5px 12px; border-radius:999px; background:linear-gradient(135deg, rgba(20,20,20,0.92), rgba(45,45,45,0.88)); border:1.5px solid {color}; box-shadow:0 0 10px {hex_to_rgba(color, 0.45)}; color:#fff; font-size:13px; font-weight:600;">
-            <span style="background:{color}; color:#111; font-size:11px; padding:1px 6px; border-radius:999px; font-weight:800;">{cat}</span>
-            <span>{txt}</span>
-            <span style="color:{color}; font-weight:800;">({rk})</span>
+        <div style="display:inline-flex; align-items:center; margin:6px 10px 6px 0; padding:8px 18px; border-radius:999px; background:linear-gradient(135deg, rgba(24,24,24,0.94), rgba(48,48,48,0.9)); border:2px solid {color}; box-shadow:0 0 12px {hex_to_rgba(color, 0.55)}; color:#fff; font-size:15px; font-weight:800; letter-spacing:0.5px;">
+            {txt}
         </div>
         """
         pills.append(compact_html(pill_html))
     if pills:
         st.markdown(
-            compact_html(f"<div style='display:flex; flex-wrap:wrap; align-items:center; margin-bottom:6px;'>{''.join(pills)}</div>"),
+            compact_html(f"<div style='display:flex; flex-wrap:wrap; align-items:center; margin-bottom:8px;'>{''.join(pills)}</div>"),
             unsafe_allow_html=True
         )
 
 
 def render_player_card_html(data, cp):
+    """竖向固定比例球员卡：最大宽390px、高580px（约2:3），照片自动竖向居中裁剪"""
     player_name = html.escape(data.get("player_name", "未命名球员"))
     eng_name_raw = cp.get("english_name", "").strip() or data.get("player_name", "")
     eng_name = html.escape(eng_name_raw)
@@ -699,15 +698,15 @@ def render_player_card_html(data, cp):
     overall_rank = total_score_to_rank(score_sum)
 
     season_html = (
-        f"<span style='color:#ffd86b; font-size:13px; font-weight:700;'>{season}</span>"
+        f"<span style='color:#ffd86b; font-size:14px; font-weight:700;'>{season}</span>"
         if season else ""
     )
     number_html = (
-        f"<div style='font-size:32px; font-weight:900; color:#ffd86b; text-shadow:0 2px 6px #000;'>{card_num}</div>"
+        f"<div style='font-size:34px; font-weight:900; color:#ffd86b; text-shadow:0 2px 6px #000; line-height:1;'>{card_num}</div>"
         if card_num else ""
     )
     subtitle_html = (
-        f"<div style='color:#ffb347; font-size:13px; margin-top:3px; font-weight:700;'>{subtitle}</div>"
+        f"<div style='color:#ffb347; font-size:14px; margin-top:3px; font-weight:700;'>{subtitle}</div>"
         if subtitle else ""
     )
     pos_html = (
@@ -717,43 +716,43 @@ def render_player_card_html(data, cp):
 
     if photo_url:
         photo_html = f"""
-        <div style="height:310px; overflow:hidden; border-bottom:2px solid #d4af37; background:#120404;">
+        <div style="flex:1 1 auto; min-height:0; overflow:hidden; border-bottom:2px solid #d4af37; background:#120404;">
             <img src="{photo_url}" style="width:100%; height:100%; object-fit:cover; object-position:center 18%; display:block;" />
         </div>
         """
     else:
         photo_html = """
-        <div style="height:280px; background:radial-gradient(circle at 50% 35%, #5a1010 0%, #220808 65%, #0f0404 100%); display:flex; align-items:center; justify-content:center; border-bottom:2px solid #d4af37; color:rgba(255,215,120,0.35); font-size:38px; font-weight:900; letter-spacing:4px;">
+        <div style="flex:1 1 auto; min-height:0; background:radial-gradient(circle at 50% 35%, #5a1010 0%, #220808 65%, #0f0404 100%); display:flex; align-items:center; justify-content:center; border-bottom:2px solid #d4af37; color:rgba(255,215,120,0.35); font-size:32px; font-weight:900; letter-spacing:3px;">
             经典照片位
         </div>
         """
 
     club_badge_html = (
-        f"<img src='{club_badge}' style='height:44px; width:44px; object-fit:contain;' />"
+        f"<img src='{club_badge}' style='height:42px; width:42px; object-fit:contain;' />"
         if club_badge else
         "<span style='font-size:12px; color:#d4af37;'>俱乐部队徽</span>"
     )
     nation_badge_html = (
-        f"<img src='{nation_badge}' style='height:36px; width:44px; object-fit:contain; border-radius:3px;' />"
+        f"<img src='{nation_badge}' style='height:34px; width:42px; object-fit:contain; border-radius:3px;' />"
         if nation_badge else
         "<span style='font-size:12px; color:#7fc8ff;'>国家队队徽</span>"
     )
 
     card_html = f"""
-    <div style="background:linear-gradient(160deg, #2b0505 0%, #4a0b0b 45%, #1a0303 100%); border:2.5px solid #d4af37; border-radius:16px; box-shadow:0 0 22px rgba(212,175,55,0.32), inset 0 0 18px rgba(0,0,0,0.75); overflow:hidden; color:#fff; font-family:'SimHei', sans-serif; margin-bottom:14px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 14px; background:linear-gradient(90deg, rgba(212,175,55,0.22), rgba(120,20,20,0.45)); border-bottom:1px solid rgba(212,175,55,0.55);">
+    <div style="width:100%; max-width:390px; height:580px; display:flex; flex-direction:column; background:linear-gradient(160deg, #2b0505 0%, #4a0b0b 45%, #1a0303 100%); border:2.5px solid #d4af37; border-radius:16px; box-shadow:0 0 22px rgba(212,175,55,0.32), inset 0 0 18px rgba(0,0,0,0.75); overflow:hidden; color:#fff; font-family:'SimHei', sans-serif; margin-bottom:12px;">
+        <div style="flex:0 0 auto; display:flex; justify-content:space-between; align-items:center; padding:10px 14px; background:linear-gradient(90deg, rgba(212,175,55,0.22), rgba(120,20,20,0.45)); border-bottom:1px solid rgba(212,175,55,0.55);">
             <div style="display:flex; align-items:center; gap:8px;">
-                <span style="background:#b31212; color:#ffd86b; border:1px solid #ffd86b; padding:2px 10px; border-radius:6px; font-size:13px; font-weight:900;">{overall_rank}</span>
+                <span style="background:#b31212; color:#ffd86b; border:1px solid #ffd86b; padding:3px 10px; border-radius:6px; font-size:14px; font-weight:900;">{overall_rank}</span>
                 {season_html}
             </div>
             {number_html}
         </div>
         {photo_html}
-        <div style="padding:14px 16px 16px 16px;">
-            <div style="color:#ffd86b; font-size:18px; font-weight:900; letter-spacing:1px;">{eng_name}</div>
-            <div style="color:#ffe39a; font-size:15px; font-weight:800; margin-top:2px;">{player_name}</div>
+        <div style="flex:0 0 auto; padding:12px 14px 12px 14px;">
+            <div style="color:#ffd86b; font-size:18px; font-weight:900; letter-spacing:1px; line-height:1.25;">{eng_name}</div>
+            <div style="color:#ffe39a; font-size:15px; font-weight:800; margin-top:2px; line-height:1.25;">{player_name}</div>
             {subtitle_html}
-            <div style="display:flex; align-items:center; justify-content:space-between; margin:12px 0 0 0; padding:8px 10px; background:rgba(0,0,0,0.35); border:1px solid rgba(212,175,55,0.4); border-radius:10px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin:10px 0 0 0; padding:8px 10px; background:rgba(0,0,0,0.35); border:1px solid rgba(212,175,55,0.4); border-radius:10px;">
                 <div style="display:flex; align-items:center; gap:8px;">
                     {nation_badge_html}
                     <span style="color:#ffd86b; font-weight:800; font-size:13px;">{pa_text}</span>
@@ -764,7 +763,7 @@ def render_player_card_html(data, cp):
                     {club_badge_html}
                 </div>
             </div>
-            <div style="text-align:center; margin-top:14px; padding-top:8px; border-top:1px solid rgba(212,175,55,0.35); color:rgba(255,216,107,0.65); font-size:11px; letter-spacing:2px;">
+            <div style="text-align:center; margin-top:10px; padding-top:7px; border-top:1px solid rgba(212,175,55,0.35); color:rgba(255,216,107,0.65); font-size:11px; letter-spacing:2px;">
                 FOOTBALL PLAYER
             </div>
         </div>
@@ -777,9 +776,9 @@ def render_story_box(cp):
     story_raw = str(cp.get("story", "")).strip()
     story_html = html.escape(story_raw).replace("\n", "<br>")
     story_block = f"""
-    <div style="background:linear-gradient(135deg, rgba(30,8,8,0.95), rgba(55,14,14,0.9)); border:1.5px solid rgba(212,175,55,0.55); border-radius:12px; padding:14px 16px; color:#f3e7d3; font-family:'SimHei', sans-serif; box-shadow:0 0 14px rgba(0,0,0,0.35);">
+    <div style="width:100%; max-width:390px; background:linear-gradient(135deg, rgba(30,8,8,0.95), rgba(55,14,14,0.9)); border:1.5px solid rgba(212,175,55,0.55); border-radius:12px; padding:14px 16px; color:#f3e7d3; font-family:'SimHei', sans-serif; box-shadow:0 0 14px rgba(0,0,0,0.35); margin-bottom:12px;">
         <div style="color:#ffd86b; font-weight:900; font-size:15px; margin-bottom:8px;">📖 球员介绍与故事</div>
-        <div style="font-size:13.5px; line-height:1.75; color:#f3e7d3;">{story_html if story_html else '暂无故事内容，可在下方编辑区添加。'}</div>
+        <div style="font-size:14px; line-height:1.75; color:#f3e7d3;">{story_html if story_html else '暂无故事内容，可在下方编辑区添加。'}</div>
     </div>
     """
     st.markdown(compact_html(story_block), unsafe_allow_html=True)
@@ -794,12 +793,12 @@ def render_brief_intro(data, cp, overall_rank):
     pos_text = html.escape(str(cp.get("position_text", "")).strip())
     pos_span = f" · {pos_text}" if pos_text else ""
     block = f"""
-    <div style="background:linear-gradient(135deg, rgba(43,5,5,0.92), rgba(74,11,11,0.86)); border:1.5px solid rgba(212,175,55,0.55); border-radius:12px; padding:12px 16px; color:#f3e7d3; font-family:'SimHei', sans-serif; margin-bottom:6px;">
+    <div style="width:100%; background:linear-gradient(135deg, rgba(43,5,5,0.92), rgba(74,11,11,0.86)); border:1.5px solid rgba(212,175,55,0.55); border-radius:12px; padding:13px 18px; color:#f3e7d3; font-family:'SimHei', sans-serif; margin-bottom:10px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; flex-wrap:wrap; gap:6px;">
-            <span style="font-size:17px; font-weight:900; color:#ffd86b;">{player_name}{pos_span} <span style="font-size:13px; color:#ffb347;">· {overall_rank}</span></span>
-            <span style="font-size:13px; color:#ffd86b; font-weight:700;">总分 {score_sum:.1f} | 加权均分 {avg_score:.2f} / 11.0</span>
+            <span style="font-size:18px; font-weight:900; color:#ffd86b;">{player_name}{pos_span} <span style="font-size:14px; color:#ffb347;">· {overall_rank}</span></span>
+            <span style="font-size:14px; color:#ffd86b; font-weight:700;">总分 {score_sum:.1f} | 加权均分 {avg_score:.2f} / 11.0</span>
         </div>
-        <div style="font-size:13.5px; line-height:1.6; color:#f3e7d3;">{brief_html if brief_html else '暂无简要介绍，可在下方编辑区添加。'}</div>
+        <div style="font-size:14.5px; line-height:1.65; color:#f3e7d3;">{brief_html if brief_html else '暂无简要介绍，可在下方编辑区添加。'}</div>
     </div>
     """
     st.markdown(compact_html(block), unsafe_allow_html=True)
@@ -809,7 +808,8 @@ def render_display_mode(data):
     cp = ensure_card_profile(data)
     overall_rank = total_score_to_rank(data.get("weighted_score_sum", 0))
 
-    left_col, right_col = st.columns([0.92, 1.28], gap="large")
+    # 左侧窄栏放竖版卡面+故事，右侧宽栏放标签+简介+大雷达图
+    left_col, right_col = st.columns([0.78, 1.52], gap="large")
 
     with left_col:
         render_player_card_html(data, cp)
@@ -818,11 +818,11 @@ def render_display_mode(data):
     with right_col:
         render_tags_bar(cp)
         render_brief_intro(data, cp, overall_rank)
-        st.markdown("#### 📊 能力雷达图")
+        st.markdown("<div style='font-size:17px; font-weight:800; color:#333; margin:4px 0 0 0;'>📊 能力雷达图</div>", unsafe_allow_html=True)
         render_radar_only(data, compact=True)
         st.markdown(
             compact_html(f"""
-            <div style='text-align:center; font-size:14px; color:#555; margin-top:-8px;'>
+            <div style='text-align:center; font-size:15px; color:#555; margin-top:-12px; margin-bottom:10px;'>
                 总分：<b>{data['weighted_score_sum']:.1f}</b> / {data['weighted_max_sum']:.1f}
                 &nbsp;|&nbsp; 加权均分：<b>{data['weighted_avg_score']:.2f}</b> / 11.0
                 &nbsp;|&nbsp; 综合评级：<b>{overall_rank}</b>
@@ -835,24 +835,26 @@ def render_display_mode(data):
 def render_card_editor(data, cp):
     st.markdown("---")
     with st.expander("✏️ 编辑展示卡面（年份/号码/标签/照片/队徽/简要介绍/故事）", expanded=False):
+        st.caption("卡面采用竖向固定比例（宽:高 ≈ 2:3，最大宽 390px、高 580px）。建议上传竖版照片（3:4 或 2:3）；横版截图会自动按竖向居中裁剪填满画框。")
         c1, c2, c3 = st.columns(3)
         with c1:
-            cp["season"] = st.text_input("赛季 / 年份（需手动设置）", value=cp.get("season", ""), placeholder="例如：2014-15", key="cp_season")
-            cp["card_number"] = st.text_input("卡面号码（需手动设置）", value=str(cp.get("card_number", "")), placeholder="例如：10", key="cp_num")
+            cp["season"] = st.text_input("赛季 / 年份（手动设置）", value=cp.get("season", ""), placeholder="例如：1973-1974", key="cp_season")
+            cp["card_number"] = st.text_input("卡面号码（手动设置）", value=str(cp.get("card_number", "")), placeholder="例如：14", key="cp_num")
             cp["english_name"] = st.text_input("英文名 / 外文名", value=cp.get("english_name", ""), key="cp_eng")
         with c2:
             cp["subtitle"] = st.text_input("副标题 / 称号", value=cp.get("subtitle", ""), key="cp_sub")
-            cp["position_text"] = st.text_input("位置 / 角色", value=cp.get("position_text", ""), placeholder="例如：RW / F9", key="cp_pos")
+            cp["position_text"] = st.text_input("位置 / 角色", value=cp.get("position_text", ""), placeholder="例如：SS / RW / F9", key="cp_pos")
             cp["pa_text"] = st.text_input("PA标识", value=cp.get("pa_text", "PA"), key="cp_pa")
         with c3:
             cp["club_name"] = st.text_input("俱乐部名称", value=cp.get("club_name", ""), key="cp_club")
             cp["nation_name"] = st.text_input("国家队名称", value=cp.get("nation_name", ""), key="cp_nat")
 
-        st.markdown("##### 1) 标签管理（分类 + 文本 + 评级色系）")
-        tags_df = pd.DataFrame(cp.get("tags", []))
-        if tags_df.empty:
-            tags_df = pd.DataFrame([{"category": "极特殊", "text": "历史极境", "rank": "X"}])
+        st.markdown("##### 1) 标签管理（分类仅用于整理，展示时只显示标签文本；同类可添加多个）")
+        tags_list = cp.get("tags", [])
+        if not isinstance(tags_list, list) or len(tags_list) == 0:
+            tags_df = pd.DataFrame(columns=["category", "text", "rank"])
         else:
+            tags_df = pd.DataFrame(tags_list)
             for col_name in ["category", "text", "rank"]:
                 if col_name not in tags_df.columns:
                     tags_df[col_name] = ""
@@ -863,9 +865,9 @@ def render_card_editor(data, cp):
             hide_index=True,
             key="tags_editor",
             column_config={
-                "category": st.column_config.SelectboxColumn("分类", options=TAG_CATEGORIES, required=True),
-                "text": st.column_config.TextColumn("标签文本"),
-                "rank": st.column_config.SelectboxColumn("评级色系", options=RANK_OPTIONS, required=True),
+                "category": st.column_config.SelectboxColumn("分类(仅整理用)", options=TAG_CATEGORIES, required=True),
+                "text": st.column_config.TextColumn("标签展示内容"),
+                "rank": st.column_config.SelectboxColumn("颜色评级", options=RANK_OPTIONS, required=True),
             }
         )
         clean_tags = []
@@ -887,7 +889,7 @@ def render_card_editor(data, cp):
         cp["story"] = st.text_area("球员介绍及故事（放卡面下方）", value=cp.get("story", ""), height=130, key="cp_story")
 
         st.markdown("##### 3) 照片与队徽（支持 URL 或本地上传）")
-        st.caption("若同时填写 URL 和上传文件，优先使用上传的文件。")
+        st.caption("建议照片使用竖版；若同时填写 URL 和上传文件，优先使用上传的文件。")
         u1, u2, u3 = st.columns(3)
         with u1:
             photo_url_in = st.text_input(
@@ -895,7 +897,7 @@ def render_card_editor(data, cp):
                 value=cp.get("photo_url", "") if not str(cp.get("photo_url", "")).startswith("data:") else "",
                 key="cp_photo_url"
             )
-            photo_file = st.file_uploader("或上传经典照片", type=["png", "jpg", "jpeg", "webp"], key="cp_photo_file")
+            photo_file = st.file_uploader("或上传经典照片（建议竖版）", type=["png", "jpg", "jpeg", "webp"], key="cp_photo_file")
             if photo_file is not None:
                 cp["photo_url"] = file_to_data_uri(photo_file)
             elif photo_url_in.strip():
@@ -959,7 +961,7 @@ with mode_col2:
         st.rerun()
 
 # ==========================================
-# 8. 侧边栏（仅评分模式渲染，展示模式自动隐藏）
+# 8. 侧边栏（仅评分模式渲染）
 # ==========================================
 current_abilities = [
     line.strip()
@@ -1162,8 +1164,10 @@ with st.expander("📖 点击查看：看板使用总说明", expanded=False):
     3. **分值与评级**：分值范围为0-11，评级范围为H-X，其中雷达图的白色基准线为 10 分，若某维度达到 10.5 (S+) 或 11 (X)，图形将会**超出边缘**。
     4. **位置权重预设**：评分模式左侧边栏提供不同位置权重预设的一键载入。
     5. **云端记录**：数据已接入云端数据库并开启**账号隔离**。注册登录后，历史记录将永久保存且不同账号互相独立。
-    6. **双模式切换**：顶部可一键切换「评分模式」与「展示模式」。展示模式隐藏侧边栏，单页左侧为卡面+下方故事，右侧上方为彩色标签+简要介绍，右下方为放大雷达图；卡面左上角自动显示综合评级（球王级/殿堂级等），年份与号码需在底部编辑区手动设置。
-    7. **综合评级说明**：最终的综合评级基于**最终总分**（基础分 + 长板奖励分 + 豁免分），与单个维度的 H–X 评级是两套独立体系。
+    6. **双模式切换**：顶部可一键切换「评分模式」与「展示模式」。展示模式隐藏侧边栏；左侧为竖向固定比例球员卡（最大390×580）+卡面下方故事；右侧上方为彩色标签+简要介绍，下方为放大雷达图。
+    7. **标签展示规则**：分类（极特殊/地位/特点/位置）仅在编辑区用于整理，实际展示只显示你输入的标签文本，颜色按评级色系发光；同类标签可添加多个。
+    8. **卡面比例说明**：卡面固定为竖向（约2:3），建议上传竖版3:4或2:3照片；横版截图会自动居中裁剪。
+    9. **综合评级说明**：最终的综合评级基于**最终总分**（基础分 + 长板奖励分 + 豁免分），与单个维度的 H–X 评级是两套独立体系。
     """)
 
 # ==========================================
@@ -1278,7 +1282,6 @@ if st.session_state.view_mode == "评分模式":
 # 10. 展示模式与结果渲染
 # ==========================================
 else:
-    # 展示模式：顶部快速切换历史记录（替代侧边栏）
     top_left, top_right = st.columns([3, 1])
     with top_left:
         if st.session_state.history_data:
@@ -1290,7 +1293,6 @@ else:
                 st.session_state.view_record_id = rec["id"]
                 st.session_state.has_generated = True
 
-            # 计算默认选中索引
             default_idx = len(st.session_state.history_data) - 1
             cur_id = st.session_state.get("view_record_id")
             if cur_id:
@@ -1368,7 +1370,6 @@ if st.session_state.get("has_generated", False):
                             st.session_state.save_msg = "✅ 已保存到云端数据库！"
                             st.rerun()
         else:
-            # 展示模式主区域
             render_display_mode(data_to_show)
             if is_history_view:
                 st.caption(f"📂 正在查看历史记录：{data_to_show['player_name']} (保存于 {hist_timestamp})")
